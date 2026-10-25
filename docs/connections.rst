@@ -64,7 +64,8 @@ Client Secret or Token (password)
     is the only field that holds a secret.
 
 Extra (optional)
-    A JSON dictionary. The connection form shows these as separate fields.
+    A JSON dictionary. On Airflow 3.2 and later the connection form shows these as separate
+    fields; on Airflow 3.0 and 3.1, enter them as JSON in **Extra**.
 
     * ``auth_type``: ``internal`` (default), ``oidc`` or ``token``.
     * ``realm``: realm to send in the realm header on every Polaris request, and on ``internal``
@@ -102,10 +103,11 @@ Token handling
 --------------
 
 For ``internal`` and ``oidc`` the hook runs the OAuth2 client-credentials grant, keeps the token
-in memory for the lifetime of the hook (one task), refreshes it 60 seconds before it expires
-(from ``expires_in``, else the JWT ``exp`` claim), and retries a call once with a fresh token if
-Polaris answers HTTP 401. Tokens are masked in task logs and never written to the database or
-XCom. ``token`` connections are used as-is and cannot be refreshed.
+in memory for the lifetime of the hook (one task), refreshes it 60 seconds (at most half its
+lifetime) before it expires, and retries a call once with a fresh token if Polaris answers HTTP
+401. The lifetime comes from ``expires_in``, else the JWT ``exp`` claim, else 5 minutes. Tokens
+are masked in task logs, and the hooks and operators never write them to the database or XCom.
+``token`` connections are used as-is and cannot be refreshed.
 
 Test Connection
 ---------------
@@ -117,6 +119,9 @@ used. **Test Connection** therefore gets a token and then makes one API call:
 * otherwise it lists catalogs. An HTTP 403 still counts as success: authentication worked, and
   the principal simply lacks the privilege to list catalogs.
 
+Airflow 3 disables the **Test** button by default; enable it with ``[core] test_connection =
+Enabled`` (``AIRFLOW__CORE__TEST_CONNECTION=Enabled``).
+
 Troubleshooting
 ---------------
 
@@ -127,7 +132,8 @@ Token endpoint ``400 invalid_scope``               ``scope``: ``PRINCIPAL_ROLE:<
 Token endpoint ``401 unauthorized_client``         Client ID / secret; a credentials *reset* invalidates
                                                    the old secret immediately (a *rotation* keeps it
                                                    valid until the next rotation)
-Token endpoint ``400 invalid_client``              Client ID / secret present; ``client_auth_method``
+Token endpoint ``400 invalid_client``              Client ID and secret are both set; for an identity
+                                                   provider, ``client_auth_method``
 Token endpoint ``501``                             The realm uses external authentication: use ``oidc``
 HTTP 404 ``MissingOrInvalidRealm``                 ``realm`` and ``realm_header``
 HTTP 401 with a fresh token                        The principal exists in this realm and holds every
@@ -135,14 +141,16 @@ HTTP 401 with a fresh token                        The principal exists in this 
 HTTP 403 "must rotate credentials first"           The principal was created with
                                                    ``credentialRotationRequired``; rotate, then update
                                                    the connection
+"No catalog given, and connection ... has no       Pass ``catalog``, or set ``default_catalog``
+default_catalog"
 =================================================  ===================================================
 
 Least privilege
 ---------------
 
 Create one connection per role set rather than one all-powerful connection: for example a
-connection with ``scope`` ``PRINCIPAL_ROLE:catalog_admin`` for provisioning DAGs and one with a
-read-only role for maintenance DAGs. ``PRINCIPAL_ROLE:ALL`` activates every role the principal
+connection with ``scope`` ``PRINCIPAL_ROLE:catalog_admin`` for provisioning Dags and one with a
+read-only role for maintenance Dags. ``PRINCIPAL_ROLE:ALL`` activates every role the principal
 holds.
 
 Using the connection with engines
@@ -154,10 +162,31 @@ Using the connection with engines
 * :meth:`~airflow.providers.apache.polaris.hooks.polaris.PolarisHook.get_iceberg_rest_properties`
   returns Iceberg REST catalog properties for Spark (``engine="spark"``) or Trino
   (``engine="trino"``). They carry a short-lived token, never the client secret. With
-  ``internal`` auth they include the connection's scope, so Spark's Iceberg client keeps the
-  token fresh through Polaris token exchange. Trino applies the scope only together with a
-  credential, so a Trino catalog configured with these properties works until the token expires;
-  with ``oidc`` the job must finish before the token expires.
+  ``internal`` auth the Spark properties include the connection's scope, so Spark's Iceberg
+  client keeps the token fresh through Polaris token exchange. Trino accepts a scope only
+  together with a credential, so the Trino properties carry the token alone and work until it
+  expires; with ``oidc`` the job must finish before the token expires.
+* With ``oidc``, set ``scope`` when the connection also sets ``audience``, ``resource``,
+  ``client_secret_post`` or custom TLS verification: pyiceberg then sends the client secret in
+  the request body and, without a scope, asks for ``catalog``, which most identity providers
+  reject.
+
+.. warning::
+
+    ``get_iceberg_rest_properties()`` contains a bearer token, and
+    ``PolarisCatalogHook.get_iceberg_catalog_properties()`` contains the client secret (or the
+    token for ``auth_type=token``). Pass them straight to the engine or pyiceberg; do not log
+    them or return them from a task, since return values go to XCom.
+
+Extras that change where requests go
+------------------------------------
+
+Three extras are under the control of whoever can edit the connection, as for any Airflow
+connection: ``verify`` (``false`` disables TLS verification, a path selects a CA bundle on the
+worker), ``oauth2_server_uri`` (where the token request goes) and the base URL with
+``catalog_path`` / ``management_path``. The token endpoint only ever receives this connection's
+own credentials, and a warning is logged when ``verify`` is ``false``. Restrict who can edit
+Polaris connections as you would for any connection that holds credentials.
 
 Examples
 --------
@@ -190,8 +219,24 @@ External identity provider:
         }
     }'
 
+A token obtained outside Airflow:
+
+.. code-block:: bash
+
+    export AIRFLOW_CONN_POLARIS_DEFAULT='{
+        "conn_type": "polaris",
+        "host": "https://polaris.example.com",
+        "password": "<bearer token>",
+        "extra": {"auth_type": "token", "realm": "PROD"}
+    }'
+
 URI form:
 
 .. code-block:: bash
 
     export AIRFLOW_CONN_POLARIS_DEFAULT='polaris://etl-svc:<client secret>@polaris.example.com/?realm=PROD&scope=PRINCIPAL_ROLE%3Aetl_writer'
+
+In URI form the host carries no scheme, so the hook uses ``https``; use the JSON form for
+``http://``. A path after the host (``polaris://...@gateway.example.com/polaris``) is the path
+prefix. URL-encode reserved characters in the client secret (``/``, ``+``, ``@``, ``:``, ...), and
+give extras such as ``verify=false`` as query parameters.

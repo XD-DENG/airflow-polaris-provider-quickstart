@@ -90,6 +90,10 @@ class PolarisDeletePrincipalRoleOperator(PolarisManagementBaseOperator):
     """
     Delete a principal role.
 
+    .. seealso::
+        For more information, take a look at the guide:
+        :ref:`howto/operator:PolarisDeletePrincipalRoleOperator`
+
     :param role_name: Principal role to delete.
     :param if_missing: ``"skip"`` (default) or ``"fail"``.
     :param polaris_conn_id: :ref:`Polaris connection id <howto/connection:polaris>`.
@@ -158,6 +162,10 @@ class PolarisDeleteCatalogRoleOperator(PolarisManagementBaseOperator):
     """
     Delete a catalog role.
 
+    .. seealso::
+        For more information, take a look at the guide:
+        :ref:`howto/operator:PolarisDeleteCatalogRoleOperator`
+
     :param catalog_name: Catalog the role belongs to.
     :param role_name: Catalog role to delete.
     :param if_missing: ``"skip"`` (default) or ``"fail"``.
@@ -214,6 +222,10 @@ class PolarisAssignPrincipalRoleOperator(PolarisManagementBaseOperator):
 class PolarisRevokePrincipalRoleOperator(PolarisManagementBaseOperator):
     """
     Revoke a principal role from a principal.
+
+    .. seealso::
+        For more information, take a look at the guide:
+        :ref:`howto/operator:PolarisRevokePrincipalRoleOperator`
 
     :param principal_name: Principal holding the role.
     :param principal_role_name: Principal role to revoke.
@@ -278,6 +290,10 @@ class PolarisAssignCatalogRoleOperator(PolarisManagementBaseOperator):
 class PolarisRevokeCatalogRoleOperator(PolarisManagementBaseOperator):
     """
     Revoke a catalog role from a principal role.
+
+    .. seealso::
+        For more information, take a look at the guide:
+        :ref:`howto/operator:PolarisRevokeCatalogRoleOperator`
 
     :param principal_role_name: Principal role holding the catalog role.
     :param catalog_name: Catalog the catalog role belongs to.

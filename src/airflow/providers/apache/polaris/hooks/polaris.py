@@ -949,10 +949,12 @@ class PolarisManagementHook(PolarisHook):
 
         Reads the current entity version first, as Polaris requires for optimistic concurrency.
 
+        :param catalog_name: Catalog to update.
         :param properties: Properties to set. Merged into the existing ones unless
             ``replace_properties`` is true.
         :param storage_config_info: New storage configuration, if it should change.
         :param replace_properties: Replace all properties instead of merging.
+        :return: The updated catalog.
         """
         current = self.get_catalog(catalog_name)
         merged: dict[str, str] | None = None
@@ -975,7 +977,10 @@ class PolarisManagementHook(PolarisHook):
 
     def delete_catalog(self, catalog_name: str, if_missing: IfMissing = "fail") -> bool:
         """
-        Delete a catalog. Polaris refuses to delete a catalog that still contains entities.
+        Delete a catalog.
+
+        Polaris refuses to delete a catalog that still contains namespaces or catalog roles other
+        than ``catalog_admin``.
 
         :return: ``True`` if deleted, ``False`` if it was missing and ``if_missing="skip"``.
         """
@@ -1006,6 +1011,10 @@ class PolarisManagementHook(PolarisHook):
         for principals that authenticate through an external identity provider, or issue
         credentials for it out of band (for example with the Polaris CLI's ``principals reset``).
 
+        :param principal_name: Name of the principal.
+        :param properties: Optional principal properties; values are strings.
+        :param credential_rotation_required: Require the principal to rotate its credentials before
+            it can use them.
         :param if_exists: ``"skip"`` returns the existing principal instead of failing.
         """
         request = CreatePrincipalRequest(
@@ -1059,7 +1068,11 @@ class PolarisManagementHook(PolarisHook):
     def revoke_principal_role(
         self, principal_name: str, role_name: str, if_missing: IfMissing = "fail"
     ) -> bool:
-        """Revoke a principal role from a principal."""
+        """
+        Revoke a principal role from a principal.
+
+        :return: ``True`` if revoked, ``False`` if it was not assigned and ``if_missing="skip"``.
+        """
         return self._skip_missing(
             if_missing, self.management_api.revoke_principal_role, principal_name, role_name
         )
@@ -1113,7 +1126,11 @@ class PolarisManagementHook(PolarisHook):
         catalog_role_name: str,
         if_missing: IfMissing = "fail",
     ) -> bool:
-        """Revoke a catalog role from a principal role."""
+        """
+        Revoke a catalog role from a principal role.
+
+        :return: ``True`` if revoked, ``False`` if it was not assigned and ``if_missing="skip"``.
+        """
         return self._skip_missing(
             if_missing,
             self.management_api.revoke_catalog_role_from_principal_role,
@@ -1152,7 +1169,11 @@ class PolarisManagementHook(PolarisHook):
         cascade: bool = False,
         if_missing: IfMissing = "fail",
     ) -> bool:
-        """Revoke a privilege from a catalog role; ``cascade`` also revokes it on sub-resources."""
+        """
+        Revoke a privilege from a catalog role; ``cascade`` also revokes it on sub-resources.
+
+        :return: ``True`` if revoked, ``False`` if it was not granted and ``if_missing="skip"``.
+        """
         request = RevokeGrantRequest(grant=_model(GrantResource, grant))
         return self._skip_missing(
             if_missing,
@@ -1173,6 +1194,8 @@ class PolarisCatalogHook(PolarisHook):
     returns a pyiceberg catalog configured with this connection's auth, realm and TLS settings.
 
     Namespaces are given as ``"a.b"`` or ``["a", "b"]`` (use the list form for names with dots).
+    Table methods return the Iceberg REST JSON (dicts) rather than SDK models; namespace, policy
+    and listing methods return SDK models.
 
     :param polaris_conn_id: :ref:`Polaris connection id <howto/connection:polaris>`.
     """
@@ -1643,7 +1666,11 @@ class PolarisCatalogHook(PolarisHook):
         detach_all: bool = False,
         if_missing: IfMissing = "fail",
     ) -> bool:
-        """Drop a policy; ``detach_all`` detaches it from all targets first."""
+        """
+        Drop a policy; ``detach_all`` detaches it from all targets first.
+
+        :return: ``True`` if dropped, ``False`` if it was missing and ``if_missing="skip"``.
+        """
         return self._skip_missing(
             if_missing,
             self.policy_api.drop_policy,
@@ -1681,7 +1708,11 @@ class PolarisCatalogHook(PolarisHook):
         catalog: str | None = None,
         if_missing: IfMissing = "fail",
     ) -> bool:
-        """Detach a policy from a target."""
+        """
+        Detach a policy from a target.
+
+        :return: ``True`` if detached, ``False`` if it was not attached and ``if_missing="skip"``.
+        """
         request = DetachPolicyRequest(target=_model(PolicyAttachmentTarget, target))
         return self._skip_missing(
             if_missing, self.policy_api.detach_policy, *self._scope(namespace, catalog), policy_name, request
@@ -1738,8 +1769,9 @@ class PolarisCatalogHook(PolarisHook):
         """
         Return pyiceberg ``RestCatalog`` properties for this connection (see :meth:`get_iceberg_catalog`).
 
-        The returned dict contains the client secret for ``internal``/``oidc`` connections; pass it
-        straight to pyiceberg and do not log or return it from a task.
+        The returned dict contains the client secret for ``internal``/``oidc`` connections and the
+        bearer token for ``token`` connections; pass it straight to pyiceberg and do not log it or
+        return it from a task.
         """
         config = self.config
         props: dict[str, Any] = {

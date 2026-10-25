@@ -138,7 +138,11 @@ class PolarisDropPolicyOperator(PolarisCatalogBaseOperator):
     """
     Drop a policy.
 
-    :param namespace: Namespace that holds the policy.
+    .. seealso::
+        For more information, take a look at the guide:
+        :ref:`howto/operator:PolarisDropPolicyOperator`
+
+    :param namespace: Namespace that holds the policy, as ``"a.b"`` or ``["a", "b"]``.
     :param policy_name: Policy to drop.
     :param detach_all: Detach the policy from all its targets first; otherwise Polaris refuses to
         drop an attached policy.
@@ -193,7 +197,7 @@ class PolarisAttachPolicyOperator(PolarisCatalogBaseOperator):
         For more information, take a look at the guide:
         :ref:`howto/operator:PolarisAttachPolicyOperator`
 
-    :param namespace: Namespace that holds the policy.
+    :param namespace: Namespace that holds the policy, as ``"a.b"`` or ``["a", "b"]``.
     :param policy_name: Policy to attach.
     :param target: ``{"type": "catalog"}``, ``{"type": "namespace", "path": ["sales"]}`` or
         ``{"type": "table-like", "path": ["sales", "orders"]}``.
@@ -243,7 +247,7 @@ class PolarisDetachPolicyOperator(PolarisCatalogBaseOperator):
         For more information, take a look at the guide:
         :ref:`howto/operator:PolarisDetachPolicyOperator`
 
-    :param namespace: Namespace that holds the policy.
+    :param namespace: Namespace that holds the policy, as ``"a.b"`` or ``["a", "b"]``.
     :param policy_name: Policy to detach.
     :param target: Same shape as for :class:`PolarisAttachPolicyOperator`.
     :param catalog: Catalog; defaults to the connection's ``default_catalog``.
@@ -310,6 +314,9 @@ class PolarisGetApplicablePoliciesOperator(PolarisCatalogBaseOperator):
     :param per_table: Resolve policies for every table in ``namespace``.
     :param enabled_only: Drop policies whose content has ``"enable": false`` (default true).
     :param polaris_conn_id: :ref:`Polaris connection id <howto/connection:polaris>`.
+    :return: With ``per_table=False``, a list of policy dicts; with ``per_table=True``, a list of
+        ``{"catalog", "namespace", "table", "policy"}`` items (plus ``"table_location"`` for
+        ``system.orphan-file-removal``), one per table and policy.
     """
 
     template_fields: Sequence[str] = (

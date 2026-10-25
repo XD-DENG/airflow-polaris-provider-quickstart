@@ -140,6 +140,7 @@ with DAG(
         if resolved != [(TABLE, POLICY, True)]:
             raise ValueError(f"Expected the namespace policy to apply to {TABLE!r}, got {resolved}")
 
+    # [START howto_operator_polaris_detach_and_drop_policy]
     detach_policy = PolarisDetachPolicyOperator(
         task_id="detach_policy",
         catalog=CATALOG,
@@ -155,6 +156,7 @@ with DAG(
         policy_name=POLICY,
         trigger_rule=TriggerRule.ALL_DONE,
     )
+    # [END howto_operator_polaris_detach_and_drop_policy]
 
     drop_table = PolarisDropTableOperator(
         task_id="drop_table",

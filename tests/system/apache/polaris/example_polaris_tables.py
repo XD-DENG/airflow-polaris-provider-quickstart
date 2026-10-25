@@ -159,6 +159,7 @@ with DAG(
         catalog=CATALOG,
         namespace="sales",
         table="orders",
+        # The XCom of a task that read the table's metadata location before it was dropped.
         metadata_location=metadata_location,
     )
     # [END howto_operator_polaris_register_table]

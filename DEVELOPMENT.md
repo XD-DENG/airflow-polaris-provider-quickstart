@@ -7,10 +7,13 @@ unchanged.
 
 ## Setup
 
+Needs [uv](https://docs.astral.sh/uv/) and Python 3.11 or later; integration and system tests and
+the quickstart also need Docker with Compose v2.
+
 ```bash
 uv venv --python 3.11 .venv
 uv pip install --python .venv/bin/python --no-sources --override dev/overrides.txt \
-    -e . "pyiceberg>=0.12.0" pytest ruff mypy coverage types-requests types-PyYAML
+    -e ".[iceberg]" pytest ruff mypy coverage types-requests types-PyYAML
 ```
 
 - `--no-sources` skips the `tool.uv.sources` workspace entries, which only resolve inside the
@@ -25,7 +28,7 @@ uv pip install --python .venv/bin/python --no-sources --override dev/overrides.t
 .venv/bin/python dev/generate_provider_info.py --check   # provider.yaml schema + generated file
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
 .venv/bin/mypy src
-.venv/bin/pytest                    # unit tests (see pytest.ini)
+.venv/bin/pytest                    # unit tests and the quickstart Dag import check (see pytest.ini)
 .venv/bin/coverage run --source=src -m pytest -p no:cov && .venv/bin/coverage report
 ```
 
@@ -61,8 +64,8 @@ quickstart's, so stop one before starting the other.
 
 ## Quickstart
 
-`quickstart/` runs the upstream Polaris quickstart plus Airflow 3.3.2 with this provider and two
-demo DAGs; see `quickstart/README.md`.
+`quickstart/` runs the upstream Polaris quickstart plus Airflow 3.3.2 with this provider and six
+demo Dags; see `quickstart/README.md`.
 
 ## Standalone-only files
 
@@ -74,6 +77,31 @@ Not copied into the Airflow tree (Airflow has its own equivalents):
 | `dev/generate_provider_info.py` | Breeze / prek `update-providers-dependencies` |
 | `dev/overrides.txt` | Not needed once `apache-polaris` 1.9.0 is released |
 | `dev/shims/tests_common/` | Airflow's `devel-common` (`tests_common`) |
-| `quickstart/` (Polaris quickstart + Airflow with this provider, demo DAGs) | None: a local demo |
+| `quickstart/` (Polaris quickstart + Airflow with this provider, demo Dags) | None: a local demo |
 | `dev/integration/integration-polaris.yml` | Copy to `scripts/ci/docker-compose/integration-polaris.yml` (Breeze integration) |
 | `dev/integration/docker-compose.yml` | None: runs that integration's `polaris` service standalone |
+| The pre-release note at the top of `README.rst` | None: Breeze regenerates `README.rst` |
+
+## Moving into the Airflow tree
+
+Besides copying the provider to `providers/apache/polaris/`, a new provider touches files outside
+its directory. Recent new providers (Modal, DuckDB, Apache Arrow) did the same:
+
+- Register the Breeze integration: add `polaris` to `TESTABLE_PROVIDERS_INTEGRATIONS` and
+  `"polaris": "apache.polaris"` to `TESTABLE_PROVIDERS_INTEGRATION_OWNERS` in
+  `dev/breeze/src/airflow_breeze/global_constants.py`, copy
+  `dev/integration/integration-polaris.yml` to `scripts/ci/docker-compose/`, then regenerate the
+  integrations table in `contributing-docs/testing/integration_tests.rst` and the Breeze command
+  images (`breeze setup regenerate-command-images`).
+- Let prek regenerate or update: the root `pyproject.toml` (`update-pyproject-toml`),
+  `scripts/ci/docker-compose/remove-sources.yml` and `tests-sources.yml`
+  (`generate-volumes-for-sources`), `uv.lock`, and the provider's own `pyproject.toml`,
+  `README.rst` and generated part of `docs/index.rst` (`update-providers-build-files`).
+- Add the provider to `.github/boring-cyborg.yml`, `.github/ISSUE_TEMPLATE/1-airflow_bug_report.yml`,
+  `.github/CODEOWNERS` and `airflow-core/docs/extra-packages-ref.rst`.
+- Add an integration logo (`docs/integration-logos/apache-polaris.png`, referenced as `logo:` in
+  `provider.yaml`) and `docs/.latest-doc-only-change.txt`.
+- Run `breeze build-docs apache.polaris --spellcheck-only` and add new words to
+  `docs/spelling_wordlist.txt`.
+- `uv lock` cannot resolve until `apache-polaris` 1.9.0 is on PyPI, so keep the pull request a
+  draft until then.

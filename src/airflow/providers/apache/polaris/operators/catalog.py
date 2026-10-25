@@ -113,7 +113,10 @@ class PolarisUpdateCatalogOperator(PolarisManagementBaseOperator):
 
 class PolarisDeleteCatalogOperator(PolarisManagementBaseOperator):
     """
-    Delete a Polaris catalog. Polaris refuses to delete a catalog that still has contents.
+    Delete a Polaris catalog.
+
+    Polaris refuses to delete a catalog that still contains namespaces or catalog roles other than
+    ``catalog_admin``.
 
     .. seealso::
         For more information, take a look at the guide:

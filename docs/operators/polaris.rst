@@ -74,6 +74,12 @@ PolarisUpdateCatalogOperator
 ``replace_properties=True``) and can change ``storage_config_info``. It reads the catalog's
 current entity version first, as Polaris requires.
 
+.. exampleinclude:: /../tests/system/apache/polaris/example_polaris_provisioning.py
+    :language: python
+    :dedent: 4
+    :start-after: [START howto_operator_polaris_update_catalog]
+    :end-before: [END howto_operator_polaris_update_catalog]
+
 .. _howto/operator:PolarisDeleteCatalogOperator:
 
 PolarisDeleteCatalogOperator
@@ -81,7 +87,7 @@ PolarisDeleteCatalogOperator
 
 :class:`~airflow.providers.apache.polaris.operators.catalog.PolarisDeleteCatalogOperator` deletes a
 catalog. Polaris refuses to delete a catalog that still contains namespaces or catalog roles
-other than the default one.
+other than ``catalog_admin``.
 
 Namespaces
 ----------
@@ -252,7 +258,14 @@ PolarisDeletePrincipalOperator
 """"""""""""""""""""""""""""""
 
 :class:`~airflow.providers.apache.polaris.operators.principal.PolarisDeletePrincipalOperator`
-deletes a principal.
+deletes a principal. The provisioning example removes everything it created in teardown tasks,
+which run even after a failure:
+
+.. exampleinclude:: /../tests/system/apache/polaris/example_polaris_provisioning.py
+    :language: python
+    :dedent: 4
+    :start-after: [START howto_operator_polaris_teardown]
+    :end-before: [END howto_operator_polaris_teardown]
 
 Roles and grants
 ----------------
@@ -269,16 +282,26 @@ a namespace, a table, a view or a policy.
 
 .. _howto/operator:PolarisAssignCatalogRoleOperator:
 
+.. _howto/operator:PolarisDeletePrincipalRoleOperator:
+
+.. _howto/operator:PolarisDeleteCatalogRoleOperator:
+
+.. _howto/operator:PolarisRevokePrincipalRoleOperator:
+
+.. _howto/operator:PolarisRevokeCatalogRoleOperator:
+
 Roles and assignments
 """""""""""""""""""""
 
 * :class:`~airflow.providers.apache.polaris.operators.rbac.PolarisCreatePrincipalRoleOperator`
   and :class:`~airflow.providers.apache.polaris.operators.rbac.PolarisCreateCatalogRoleOperator`
-  create roles; the matching ``Delete...`` operators remove them.
+  create roles; :class:`~airflow.providers.apache.polaris.operators.rbac.PolarisDeletePrincipalRoleOperator` and
+  :class:`~airflow.providers.apache.polaris.operators.rbac.PolarisDeleteCatalogRoleOperator` remove them.
 * :class:`~airflow.providers.apache.polaris.operators.rbac.PolarisAssignPrincipalRoleOperator`
   and :class:`~airflow.providers.apache.polaris.operators.rbac.PolarisAssignCatalogRoleOperator`
-  assign them; the matching ``Revoke...`` operators undo that. Assigning an already-assigned role
-  is a no-op.
+  assign them; :class:`~airflow.providers.apache.polaris.operators.rbac.PolarisRevokePrincipalRoleOperator` and
+  :class:`~airflow.providers.apache.polaris.operators.rbac.PolarisRevokeCatalogRoleOperator` undo that. Assigning an already-assigned role is a
+  no-op, and revoking an assignment that does not exist succeeds.
 
 .. exampleinclude:: /../tests/system/apache/polaris/example_polaris_provisioning.py
     :language: python
@@ -298,13 +321,21 @@ privilege or a list of them to a catalog role.
 :class:`~airflow.providers.apache.polaris.operators.rbac.PolarisRevokePrivilegeOperator` revokes
 them, optionally with ``cascade=True``. Grant types are ``catalog``, ``namespace`` (with
 ``namespace``), ``table`` (adds ``tableName``), ``view`` (``viewName``) and ``policy``
-(``policyName``).
+(``policyName``); newer Polaris versions add beta types such as ``semantic-model``.
 
 .. exampleinclude:: /../tests/system/apache/polaris/example_polaris_provisioning.py
     :language: python
     :dedent: 4
     :start-after: [START howto_operator_polaris_grant]
     :end-before: [END howto_operator_polaris_grant]
+
+Revoking undoes the grant and the role assignments:
+
+.. exampleinclude:: /../tests/system/apache/polaris/example_polaris_provisioning.py
+    :language: python
+    :dedent: 4
+    :start-after: [START howto_operator_polaris_revoke]
+    :end-before: [END howto_operator_polaris_revoke]
 
 Policies
 --------
@@ -336,8 +367,10 @@ its current value. An existing policy of a different type fails the task.
 
 .. _howto/operator:PolarisDetachPolicyOperator:
 
-PolarisAttachPolicyOperator and PolarisDetachPolicyOperator
-"""""""""""""""""""""""""""""""""""""""""""""""""""""""""""
+.. _howto/operator:PolarisDropPolicyOperator:
+
+Attaching, detaching and dropping policies
+""""""""""""""""""""""""""""""""""""""""""
 
 :class:`~airflow.providers.apache.polaris.operators.policy.PolarisAttachPolicyOperator` attaches a
 policy to ``{"type": "catalog"}``, ``{"type": "namespace", "path": [...]}`` or
@@ -353,6 +386,12 @@ so detach the old policy first.
     :dedent: 4
     :start-after: [START howto_operator_polaris_attach_policy]
     :end-before: [END howto_operator_polaris_attach_policy]
+
+.. exampleinclude:: /../tests/system/apache/polaris/example_polaris_policies.py
+    :language: python
+    :dedent: 4
+    :start-after: [START howto_operator_polaris_detach_and_drop_policy]
+    :end-before: [END howto_operator_polaris_detach_and_drop_policy]
 
 .. _howto/operator:PolarisGetApplicablePoliciesOperator:
 
@@ -386,7 +425,7 @@ per (table, policy), ready for dynamic task mapping:
     :end-before: [END howto_operator_polaris_get_applicable_policies]
 
 Reference
-^^^^^^^^^
+---------
 
 For further information, look at:
 
