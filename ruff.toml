@@ -1,0 +1,36 @@
+# Standalone-only lint settings (not copied into the Airflow tree, which has its own root config).
+# Mirrors the parts of Airflow's root pyproject.toml ruff config that matter for a provider.
+line-length = 110
+target-version = "py311"
+
+[lint]
+extend-select = [
+    "I",      # isort
+    "UP",     # pyupgrade
+    "B",      # flake8-bugbear
+    "TC",     # type-checking imports
+    "D2", "D3", "D4", "D213",  # pydocstyle subset used by Airflow
+    "RUF100", # unused noqa
+]
+ignore = ["D203", "D212", "D401", "D415", "D200", "D205", "D400"]
+
+[lint.isort]
+required-imports = ["from __future__ import annotations"]
+combine-as-imports = true
+known-first-party = ["airflow", "tests_common"]
+
+[lint.per-file-ignores]
+"tests/**" = ["D"]
+"dev/**" = ["D"]
+"docs/conf.py" = ["RUF100"]  # kept identical to the Airflow-generated file
+"src/airflow/__init__.py" = ["I002"]
+"src/airflow/providers/__init__.py" = ["I002"]
+"src/airflow/providers/apache/__init__.py" = ["I002"]
+"tests/unit/__init__.py" = ["I002"]
+"tests/unit/apache/__init__.py" = ["I002"]
+"tests/system/__init__.py" = ["I002"]
+"tests/system/apache/__init__.py" = ["I002"]
+"tests/integration/__init__.py" = ["I002"]
+"tests/integration/apache/__init__.py" = ["I002"]
+"**/__init__.py" = ["I002"]
+"src/airflow/providers/apache/polaris/get_provider_info.py" = ["I002"]
