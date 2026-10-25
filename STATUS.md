@@ -14,7 +14,7 @@ Last updated: 2026-10-22.
 | Hooks | `PolarisHook` (auth types `internal`/`oidc`/`token`, token cache + refresh + one retry on 401, realm header, TLS, translated errors, `test_connection`, `get_iceberg_rest_properties()` for Spark/Trino); `PolarisManagementHook` (catalogs, principals, roles, assignments, grants); `PolarisCatalogHook` (namespaces/tables, policies, notifications, pyiceberg catalog) | `9e3dfff` |
 | Operators | 20 idempotent operators for catalogs, principals, RBAC and policies, incl. `PolarisGetApplicablePoliciesOperator(per_table=True)` | `a440ff3` |
 | Tests | Unit tests run the real SDK against an in-process fake Polaris; DAG serialization of every operator; integration tests + docker-compose for a real Polaris; two example DAGs written as system tests | `a440ff3`, `d116db0` |
-| Quickstart | `quickstart/`: upstream Polaris quickstart (verbatim) + overlay adding Airflow 3.3.2 with this provider, `polaris_default` connection and two demo DAGs (RBAC provisioning; policy-driven maintenance plan) | see git log |
+| Quickstart | `quickstart/`: upstream Polaris quickstart (verbatim) + overlay adding Airflow 3.3.2 with this provider, `polaris_default` connection and two demo DAGs (RBAC provisioning; policy-driven maintenance plan) | `1918c26`; compat fix `fb353fc` |
 | Docs | `connections.rst` (auth, fields, troubleshooting), `operators/polaris.rst` (how-to with included snippets), `index.rst` | `8b2733d` |
 
 Checks at last update: 113 unit tests pass, 96% coverage; ruff (Airflow's root config), mypy and
