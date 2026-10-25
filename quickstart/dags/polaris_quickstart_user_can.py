@@ -23,7 +23,7 @@ Every task authenticates as ``quickstart_user``, not ``root``. The quickstart's 
         -> catalog role "quickstart_catalog_role" (in quickstart_catalog) -> CATALOG_MANAGE_CONTENT
 
 ``CATALOG_MANAGE_CONTENT`` covers the *content* of ``quickstart_catalog``: namespaces, tables
-and policies. This DAG uses exactly that. For what it does not cover, see the
+and policies. This Dag uses exactly that. For what it does not cover, see the
 ``polaris_quickstart_user_cannot`` DAG.
 """
 
@@ -31,13 +31,14 @@ from __future__ import annotations
 
 import os
 
-from airflow.providers.apache.polaris.hooks.polaris import PolarisCatalogHook
+from airflow.providers.apache.polaris.operators.namespace import PolarisCreateNamespaceOperator
 from airflow.providers.apache.polaris.operators.policy import (
     PolarisAttachPolicyOperator,
     PolarisCreatePolicyOperator,
     PolarisGetApplicablePoliciesOperator,
 )
-from airflow.sdk import dag, task
+from airflow.providers.apache.polaris.operators.table import PolarisCreateTableOperator
+from airflow.sdk import dag
 
 CATALOG = os.environ.get("POLARIS_QUICKSTART_CATALOG", "quickstart_catalog")
 NAMESPACE = "marketing"
@@ -50,21 +51,22 @@ USER_CONN_ID = "polaris_quickstart_user"
 
 @dag(schedule=None, tags=["polaris", "quickstart"], doc_md=__doc__)
 def polaris_quickstart_user_can():
-    @task
-    def create_table() -> None:
-        """Create a namespace and a table: table work goes through pyiceberg, with the user's auth."""
-        from pyiceberg.schema import Schema
-        from pyiceberg.types import LongType, NestedField, StringType
-
-        catalog = PolarisCatalogHook(polaris_conn_id=USER_CONN_ID).get_iceberg_catalog()
-        catalog.create_namespace_if_not_exists(NAMESPACE)
-        schema = Schema(
-            NestedField(1, "id", LongType(), required=False),
-            NestedField(2, "channel", StringType(), required=False),
-        )
-        table = catalog.create_table_if_not_exists(f"{NAMESPACE}.campaigns", schema=schema)
-        print(f"Tables in {NAMESPACE!r}: {catalog.list_tables(NAMESPACE)}")
-        print(f"{NAMESPACE}.campaigns is stored at {table.location()} with schema:\n{table.schema()}")
+    create_namespace = PolarisCreateNamespaceOperator(
+        task_id="create_namespace", polaris_conn_id=USER_CONN_ID, namespace=NAMESPACE
+    )
+    create_table = PolarisCreateTableOperator(
+        task_id="create_table",
+        polaris_conn_id=USER_CONN_ID,
+        namespace=NAMESPACE,
+        table="campaigns",
+        schema={
+            "type": "struct",
+            "fields": [
+                {"id": 1, "name": "id", "type": "long", "required": False},
+                {"id": 2, "name": "channel", "type": "string", "required": False},
+            ],
+        },
+    )
 
     create_policy = PolarisCreatePolicyOperator(
         task_id="create_policy",
@@ -89,7 +91,7 @@ def polaris_quickstart_user_can():
         per_table=True,
     )
 
-    create_table() >> create_policy >> attach_policy >> resolve_policies
+    create_namespace >> create_table >> create_policy >> attach_policy >> resolve_policies
 
 
 polaris_quickstart_user_can()

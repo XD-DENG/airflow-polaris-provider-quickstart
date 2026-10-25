@@ -10,7 +10,7 @@ principal) and `polaris_quickstart_user` (the quickstart's `quickstart_user` pri
 | `docker-compose.yml` | **Verbatim copy** of upstream's `site/content/guides/quickstart/docker-compose.yml` (apache/polaris `main`, last changed in `a324e7776`). Do not edit; re-copy to update. |
 | `docker-compose.airflow.yml` | Overlay: adds the `airflow` service, and makes upstream's `bucket-setup` step tolerate an existing bucket so `up` can be re-run. |
 | `start.sh` | Starts everything: Polaris first, then reads `quickstart_user`'s credentials from the setup log and starts Airflow with them. |
-| `Dockerfile` | `apache/airflow:3.3.2` + this provider (built from the repository) + `apache-polaris` 1.8.0 + `pyiceberg`, installed against Airflow's 3.3.2 constraints. |
+| `Dockerfile` | `apache/airflow:3.3.2` + this provider (built from the repository) + `apache-polaris` 1.8.0 + `pyiceberg` (for `get_iceberg_catalog()`; the demo Dags don't need it), installed against Airflow's 3.3.2 constraints. |
 | `dags/` | Demo DAGs, mounted into Airflow. |
 
 ## Run
@@ -79,14 +79,10 @@ provider never returns client secrets.)
 
 **`polaris_quickstart_table_maintenance`**: policy-driven table maintenance.
 
-1. Lets `root` create tables and policies: `root`'s built-in roles (`service_admin`,
-   `catalog_admin`) manage metadata but not data, so the DAG creates a `table_maintainer` catalog
-   role with `CATALOG_MANAGE_CONTENT` and assigns it to `service_admin`.
-2. Creates namespace `sales` with tables `customers` and `orders` (pyiceberg, through the
-   connection).
-3. Declares snapshot expiry in Polaris: `keep-7-days` on the namespace, overridden by
+1. Creates namespace `sales` with tables `customers` and `orders`.
+2. Declares snapshot expiry in Polaris: `keep-7-days` on the namespace, overridden by
    `keep-30-days` on `sales.orders`.
-4. Asks Polaris which policy applies to each table, then runs one mapped task per table that logs
+3. Asks Polaris which policy applies to each table, then runs one mapped task per table that logs
    the Iceberg procedure a Spark job would run, for example:
 
    ```
@@ -96,6 +92,24 @@ provider never returns client secrets.)
 
    Change a policy in Polaris and re-run: the plan follows. Nothing is executed, because the
    quickstart has no Spark.
+
+**`polaris_quickstart_tables`**: manages namespaces and tables in `quickstart_catalog` with the
+provider's operators, as `root`:
+
+1. creates namespaces `inventory` and `inventory_archive`, and updates the properties of
+   `inventory` (sets `retention`, removes `draft`);
+2. creates table `inventory.stock`, partitioned by day and sorted by SKU (schema, partition spec
+   and sort order in the Iceberg REST JSON shapes);
+3. renames it to `inventory_archive.stock_2026`;
+4. drops it *without* purging, so its data and metadata files stay in storage (see them in the
+   RustFS console under `bucket123/inventory/stock/`);
+5. registers it again, as `inventory.stock`, from the metadata file `create_table` returned;
+6. sets snapshot-retention table properties on it;
+7. drops the now empty `inventory_archive` namespace and logs the final state.
+
+Every run ends in the same state, so it can be re-run. The table operators never request storage
+credentials, and their results (in XCom) contain only the table's name, UUID, locations and format
+version.
 
 **`polaris_quickstart_user_can`** and **`polaris_quickstart_user_cannot`**: the same Polaris
 seen through a non-admin principal, `quickstart_user`, which upstream's setup gives
