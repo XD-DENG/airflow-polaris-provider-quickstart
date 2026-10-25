@@ -21,4 +21,4 @@ try:
 
     pytest_plugins = "tests_common.pytest_plugin"
 except ImportError:  # Standalone repository: provide the few fixtures the tests rely on.
-    pytest_plugins = "tests.standalone_fixtures"
+    pytest_plugins = "standalone_fixtures"

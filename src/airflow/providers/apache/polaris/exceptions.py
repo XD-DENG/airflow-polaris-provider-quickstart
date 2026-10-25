@@ -33,7 +33,7 @@ class PolarisConnectionError(PolarisError):
 
 
 class PolarisAuthenticationError(PolarisError):
-    """Getting a token failed, or Polaris rejected the credentials or the realm."""
+    """Getting a token failed, or Polaris rejected the token, the realm or the principal's roles."""
 
 
 class PolarisApiError(PolarisError):
@@ -42,7 +42,7 @@ class PolarisApiError(PolarisError):
 
     :param status: HTTP status code returned by Polaris.
     :param message: Error message, from Polaris's error response when it sent one.
-    :param error_type: Polaris error ``type`` (for example ``NotFoundException``), if any.
+    :param error_type: Polaris error ``type`` (for example ``AlreadyExistsException``), if any.
     """
 
     def __init__(self, status: int, message: str, error_type: str | None = None) -> None:
@@ -50,3 +50,15 @@ class PolarisApiError(PolarisError):
         self.status = status
         self.message = message
         self.error_type = error_type
+
+
+class PolarisForbiddenError(PolarisApiError):
+    """HTTP 403: authenticated, but the principal's active roles lack a required privilege."""
+
+
+class PolarisNotFoundError(PolarisApiError):
+    """HTTP 404: the catalog, principal, role, namespace, table or policy does not exist."""
+
+
+class PolarisConflictError(PolarisApiError):
+    """HTTP 409: the entity already exists, or a concurrent update changed it first."""

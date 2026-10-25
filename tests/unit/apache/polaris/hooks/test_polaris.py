@@ -1,0 +1,807 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+from __future__ import annotations
+
+import base64
+import json
+import time
+from typing import ClassVar
+from unittest import mock
+
+import pytest
+
+from airflow.models import Connection
+from airflow.providers.apache.polaris.exceptions import (
+    PolarisApiError,
+    PolarisAuthenticationError,
+    PolarisConflictError,
+    PolarisConnectionError,
+    PolarisForbiddenError,
+    PolarisNotFoundError,
+)
+from airflow.providers.apache.polaris.hooks.polaris import (
+    DEFAULT_SCOPE,
+    PolarisCatalogHook,
+    PolarisConnectionConfig,
+    PolarisHook,
+    PolarisManagementHook,
+    encode_namespace,
+)
+from unit.apache.polaris.conftest import TOKEN_PATH
+
+HOOK_MODULE = "airflow.providers.apache.polaris.hooks.polaris"
+MGMT = "/api/management/v1"
+CAT = "/api/catalog"
+
+
+def _config(**kwargs) -> PolarisConnectionConfig:
+    extra = kwargs.pop("extra", {})
+    conn = Connection(conn_id="c", conn_type="polaris", extra=json.dumps(extra), **kwargs)
+    return PolarisConnectionConfig.from_connection(conn)
+
+
+def _basic(client_id: str, secret: str) -> str:
+    return "Basic " + base64.b64encode(f"{client_id}:{secret}".encode()).decode()
+
+
+def _jwt(claims: dict) -> str:
+    def enc(obj):
+        return base64.urlsafe_b64encode(json.dumps(obj).encode()).rstrip(b"=").decode()
+
+    return f"{enc({'alg': 'none'})}.{enc(claims)}.sig"
+
+
+def _error(status: int, message: str, error_type: str):
+    return status, {"error": {"message": message, "type": error_type, "code": status}}
+
+
+class TestConnectionConfig:
+    def test_internal_defaults(self):
+        config = _config(host="https://polaris.example.com/", login="id", password="secret")
+        assert config.auth_type == "internal"
+        assert config.base_url == "https://polaris.example.com"
+        assert config.catalog_url == "https://polaris.example.com/api/catalog"
+        assert config.management_url == "https://polaris.example.com/api/management/v1"
+        assert config.token_url == "https://polaris.example.com/api/catalog/v1/oauth/tokens"
+        assert config.scope == DEFAULT_SCOPE
+        assert config.realm_header == "Polaris-Realm"
+        assert config.client_auth_method == "client_secret_basic"
+        assert config.verify is True
+        assert config.timeout == 30.0
+
+    def test_host_without_scheme_gets_https_and_port_and_path_prefix(self):
+        config = _config(host="gw.example.com/polaris", port=8443, login="id", password="secret")
+        assert config.base_url == "https://gw.example.com:8443/polaris"
+        assert config.catalog_url == "https://gw.example.com:8443/polaris/api/catalog"
+
+    def test_custom_paths_and_token_url(self):
+        config = _config(
+            host="http://h",
+            login="id",
+            password="secret",
+            extra={"catalog_path": "cat/", "management_path": "/mgmt", "oauth2_server_uri": "http://h/tok"},
+        )
+        assert config.catalog_url == "http://h/cat"
+        assert config.management_url == "http://h/mgmt"
+        assert config.token_url == "http://h/tok"
+
+    def test_secrets_not_in_repr(self):
+        config = _config(host="h", login="id", password="very-secret")
+        assert "very-secret" not in repr(config)
+        token_config = _config(host="h", password="tok-secret", extra={"auth_type": "token"})
+        assert "tok-secret" not in repr(token_config)
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            (None, True),
+            (True, True),
+            (False, False),
+            ("false", False),
+            ("True", True),
+            ("/ca.pem", "/ca.pem"),
+        ],
+    )
+    def test_verify(self, value, expected):
+        assert _config(host="h", login="i", password="p", extra={"verify": value}).verify == expected
+
+    @pytest.mark.parametrize(
+        ("kwargs", "match"),
+        [
+            ({"host": ""}, "Host"),
+            ({"host": "h", "extra": {"auth_type": "kerberos"}}, "unknown auth_type"),
+            ({"host": "h", "extra": {"client_auth_method": "jwt"}}, "unknown client_auth_method"),
+            ({"host": "h", "password": "p"}, "Client ID"),
+            ({"host": "h", "login": "i"}, "Client Secret"),
+            ({"host": "h", "extra": {"auth_type": "token"}}, "bearer token in Password"),
+            (
+                {"host": "h", "login": "i", "password": "p", "extra": {"auth_type": "oidc"}},
+                "oauth2_server_uri",
+            ),
+            ({"host": "h", "login": "i", "password": "p", "extra": {"scope": "catalog"}}, "PRINCIPAL_ROLE"),
+            (
+                {"host": "h", "login": "i", "password": "p", "extra": {"scope": "PRINCIPAL_ROLE:"}},
+                "PRINCIPAL_ROLE",
+            ),
+            ({"host": "h", "login": "i", "password": "p", "extra": {"timeout": "soon"}}, "timeout"),
+        ],
+    )
+    def test_invalid(self, kwargs, match):
+        with pytest.raises(PolarisConnectionError, match=match):
+            _config(**kwargs)
+
+    def test_oidc_keeps_scope_audience_resource(self):
+        config = _config(
+            host="h",
+            login="i",
+            password="p",
+            extra={
+                "auth_type": "oidc",
+                "oauth2_server_uri": "https://idp/token",
+                "scope": "api://polaris/.default",
+                "audience": "polaris",
+                "resource": "urn:polaris",
+            },
+        )
+        assert (config.scope, config.audience, config.resource) == (
+            "api://polaris/.default",
+            "polaris",
+            "urn:polaris",
+        )
+
+    def test_token_mode_ignores_scope(self):
+        config = _config(host="h", password="tok", extra={"auth_type": "token", "scope": "x"})
+        assert config.token == "tok"
+        assert config.scope is None
+        assert config.token_url is None
+
+
+class TestTokens:
+    def test_internal_token_request(self, fake_polaris, polaris_conn):
+        hook = PolarisHook(polaris_conn(realm="PROD", scope="PRINCIPAL_ROLE:etl"))
+        with mock.patch(f"{HOOK_MODULE}.mask_secret") as mask:
+            assert hook.get_token() == "tok-1"
+        mask.assert_called_once_with("tok-1")
+        (request,) = fake_polaris.calls("POST", TOKEN_PATH)
+        assert request.headers["authorization"] == _basic("client-id", "s3cr3t")
+        assert request.headers["polaris-realm"] == "PROD"
+        assert request.form == {"grant_type": "client_credentials", "scope": "PRINCIPAL_ROLE:etl"}
+
+    def test_client_secret_post(self, fake_polaris, polaris_conn):
+        PolarisHook(polaris_conn(client_auth_method="client_secret_post")).get_token()
+        (request,) = fake_polaris.calls("POST", TOKEN_PATH)
+        assert "authorization" not in request.headers
+        assert request.form["client_id"] == "client-id"
+        assert request.form["client_secret"] == "s3cr3t"
+
+    def test_token_is_cached_then_refreshed_before_expiry(self, fake_polaris, polaris_conn):
+        hook = PolarisHook(polaris_conn())
+        now = time.monotonic()
+        with mock.patch(f"{HOOK_MODULE}.time.monotonic", return_value=now):
+            assert hook.get_token() == "tok-1"
+            assert hook.get_token() == "tok-1"
+        with mock.patch(f"{HOOK_MODULE}.time.monotonic", return_value=now + 3600 - 59):
+            assert hook.get_token() == "tok-2"  # inside the 60 s refresh margin
+        assert hook.get_token(force_refresh=True) == "tok-3"
+
+    def test_expiry_from_jwt_when_expires_in_missing(self, fake_polaris, polaris_conn):
+        token = _jwt({"exp": time.time() + 1000})
+        fake_polaris.route("POST", TOKEN_PATH, (200, {"access_token": token}))
+        hook = PolarisHook(polaris_conn())
+        hook.get_token()
+        remaining = hook._token_expires_at - time.monotonic()
+        assert 900 < remaining <= 940
+
+    def test_fallback_ttl_for_opaque_token(self, fake_polaris, polaris_conn):
+        fake_polaris.route("POST", TOKEN_PATH, (200, {"access_token": "opaque"}))
+        hook = PolarisHook(polaris_conn())
+        hook.get_token()
+        assert 200 < hook._token_expires_at - time.monotonic() <= 240
+
+    def test_oidc_token_request_goes_to_idp_without_realm_header(self, fake_polaris, polaris_conn):
+        fake_polaris.route("POST", "/idp/token", fake_polaris.token_responder)
+        hook = PolarisHook(
+            polaris_conn(
+                auth_type="oidc",
+                oauth2_server_uri=f"{fake_polaris.url}/idp/token",
+                realm="PROD",
+                scope="polaris",
+                audience="aud",
+                resource="res",
+            )
+        )
+        hook.get_token()
+        (request,) = fake_polaris.calls("POST", "/idp/token")
+        assert "polaris-realm" not in request.headers
+        assert request.form == {
+            "grant_type": "client_credentials",
+            "scope": "polaris",
+            "audience": "aud",
+            "resource": "res",
+        }
+        assert not fake_polaris.calls("POST", TOKEN_PATH)
+
+    def test_static_token_makes_no_request(self, fake_polaris, polaris_conn):
+        hook = PolarisHook(polaris_conn(login=None, password="static-tok", auth_type="token"))
+        assert hook.get_token() == "static-tok"
+        assert fake_polaris.requests == []
+
+    @pytest.mark.parametrize(
+        ("response", "match"),
+        [
+            ((400, {"error": "invalid_scope", "error_description": "bad"}), "scope extra"),
+            ((401, {"error": "unauthorized_client"}), "Client Secret"),
+            ((400, {"error": "invalid_client"}), "client_auth_method"),
+            ((501, None), "auth_type 'oidc'"),
+            (_error(404, "Missing or invalid realm", "MissingOrInvalidRealm"), "realm 'NOPE'"),
+            ((200, {"token_type": "bearer"}), "without an access_token"),
+        ],
+    )
+    def test_token_errors(self, fake_polaris, polaris_conn, response, match):
+        fake_polaris.route("POST", TOKEN_PATH, response)
+        with pytest.raises(PolarisAuthenticationError, match=match):
+            PolarisHook(polaris_conn(realm="NOPE")).get_token()
+
+    def test_unreachable_token_endpoint(self, polaris_conn):
+        hook = PolarisHook(polaris_conn(oauth2_server_uri="http://127.0.0.1:9/tok", timeout=2))
+        with pytest.raises(
+            PolarisAuthenticationError, match="Token request to http://127.0.0.1:9/tok failed"
+        ):
+            hook.get_token()
+
+
+class TestCall:
+    def test_bearer_and_realm_headers(self, fake_polaris, polaris_conn):
+        fake_polaris.route("GET", f"{MGMT}/catalogs", (200, {"catalogs": []}))
+        hook = PolarisManagementHook(polaris_conn(realm="PROD"))
+        assert hook.list_catalogs() == []
+        (request,) = fake_polaris.calls("GET", f"{MGMT}/catalogs")
+        assert request.headers["authorization"] == "Bearer tok-1"
+        assert request.headers["polaris-realm"] == "PROD"
+
+    def test_custom_realm_header(self, fake_polaris, polaris_conn):
+        fake_polaris.route("GET", f"{MGMT}/catalogs", (200, {"catalogs": []}))
+        PolarisManagementHook(polaris_conn(realm="PROD", realm_header="X-Tenant")).list_catalogs()
+        assert fake_polaris.calls("POST", TOKEN_PATH)[0].headers["x-tenant"] == "PROD"
+        assert fake_polaris.calls("GET", f"{MGMT}/catalogs")[0].headers["x-tenant"] == "PROD"
+
+    def test_no_realm_header_when_unset(self, fake_polaris, polaris_conn):
+        fake_polaris.route("GET", f"{MGMT}/catalogs", (200, {"catalogs": []}))
+        PolarisManagementHook(polaris_conn()).list_catalogs()
+        assert "polaris-realm" not in fake_polaris.calls("GET", f"{MGMT}/catalogs")[0].headers
+
+    def test_401_refreshes_token_and_retries_once(self, fake_polaris, polaris_conn):
+        def catalogs(request):
+            if request.headers["authorization"] == "Bearer tok-1":
+                return _error(401, "expired", "NotAuthorizedException")
+            return 200, {"catalogs": []}
+
+        fake_polaris.route("GET", f"{MGMT}/catalogs", catalogs)
+        assert PolarisManagementHook(polaris_conn()).list_catalogs() == []
+        assert len(fake_polaris.calls("POST", TOKEN_PATH)) == 2
+        assert len(fake_polaris.calls("GET", f"{MGMT}/catalogs")) == 2
+
+    def test_persistent_401_raises_after_one_retry(self, fake_polaris, polaris_conn):
+        fake_polaris.route(
+            "GET", f"{MGMT}/catalogs", _error(401, "Unable to authenticate", "NotAuthorizedException")
+        )
+        with pytest.raises(PolarisAuthenticationError, match="holds every role in scope"):
+            PolarisManagementHook(polaris_conn()).list_catalogs()
+        assert len(fake_polaris.calls("GET", f"{MGMT}/catalogs")) == 2
+
+    def test_static_token_401_is_not_retried(self, fake_polaris, polaris_conn):
+        fake_polaris.route("GET", f"{MGMT}/catalogs", _error(401, "expired", "NotAuthorizedException"))
+        hook = PolarisManagementHook(polaris_conn(login=None, password="t", auth_type="token"))
+        with pytest.raises(PolarisAuthenticationError, match="cannot refresh"):
+            hook.list_catalogs()
+        assert len(fake_polaris.calls("GET", f"{MGMT}/catalogs")) == 1
+
+    @pytest.mark.parametrize(
+        ("response", "error_cls", "match"),
+        [
+            (
+                _error(404, "Catalog not found", "NotFoundException"),
+                PolarisNotFoundError,
+                "Catalog not found",
+            ),
+            (_error(409, "exists", "AlreadyExistsException"), PolarisConflictError, "exists"),
+            (_error(403, "not authorized", "ForbiddenException"), PolarisForbiddenError, "not authorized"),
+            (_error(500, "boom", "ServiceFailureException"), PolarisApiError, "HTTP 500"),
+            (
+                _error(404, "Missing or invalid realm", "MissingOrInvalidRealm"),
+                PolarisAuthenticationError,
+                "realm",
+            ),
+            (
+                (
+                    403,
+                    {
+                        "error": {
+                            "message": "Principal 'p' is not authorized because it must rotate "
+                            "credentials first"
+                        }
+                    },
+                ),
+                PolarisAuthenticationError,
+                "credentialRotationRequired",
+            ),
+        ],
+    )
+    def test_error_translation(self, fake_polaris, polaris_conn, response, error_cls, match):
+        fake_polaris.route("GET", f"{MGMT}/catalogs/c1", response)
+        with pytest.raises(error_cls, match=match) as info:
+            PolarisManagementHook(polaris_conn()).get_catalog("c1")
+        assert type(info.value) is error_cls
+
+    def test_get_conn_returns_management_api(self, polaris_conn):
+        hook = PolarisHook(polaris_conn())
+        assert hook.get_conn() is hook.management_api
+
+
+class TestTestConnection:
+    def test_with_default_catalog_reads_config(self, fake_polaris, polaris_conn):
+        fake_polaris.route(
+            "GET", f"{CAT}/v1/config", (200, {"defaults": {}, "overrides": {"prefix": "analytics"}})
+        )
+        ok, message = PolarisHook(polaris_conn(default_catalog="analytics")).test_connection()
+        assert ok, message
+        assert fake_polaris.calls("GET", f"{CAT}/v1/config")[0].query == {"warehouse": ["analytics"]}
+
+    def test_without_catalog_lists_catalogs(self, fake_polaris, polaris_conn):
+        fake_polaris.route("GET", f"{MGMT}/catalogs", (200, {"catalogs": []}))
+        assert PolarisHook(polaris_conn()).test_connection() == (True, "Authenticated and listed catalogs.")
+
+    def test_403_on_list_catalogs_counts_as_authenticated(self, fake_polaris, polaris_conn):
+        fake_polaris.route("GET", f"{MGMT}/catalogs", _error(403, "no LIST_CATALOGS", "ForbiddenException"))
+        ok, message = PolarisHook(polaris_conn()).test_connection()
+        assert ok
+        assert "lacks the privilege to list catalogs" in message
+
+    def test_failure_is_reported_not_raised(self, fake_polaris, polaris_conn):
+        fake_polaris.route("POST", TOKEN_PATH, (401, {"error": "unauthorized_client"}))
+        ok, message = PolarisHook(polaris_conn()).test_connection()
+        assert not ok
+        assert "HTTP 401" in message
+
+    def test_misconfiguration_is_reported(self, polaris_conn):
+        ok, message = PolarisHook(polaris_conn(auth_type="oidc")).test_connection()
+        assert not ok
+        assert "oauth2_server_uri" in message
+
+
+class TestEngineProperties:
+    def test_spark_internal(self, fake_polaris, polaris_conn):
+        props = PolarisHook(
+            polaris_conn(realm="PROD", default_catalog="analytics")
+        ).get_iceberg_rest_properties()
+        assert props == {
+            "uri": f"{fake_polaris.url}/api/catalog",
+            "warehouse": "analytics",
+            "token": "tok-1",
+            "oauth2-server-uri": f"{fake_polaris.url}{TOKEN_PATH}",
+            "header.Polaris-Realm": "PROD",
+        }
+        assert "s3cr3t" not in json.dumps(props)
+
+    def test_spark_oidc_has_no_polaris_token_endpoint(self, fake_polaris, polaris_conn):
+        fake_polaris.route("POST", "/idp", fake_polaris.token_responder)
+        hook = PolarisHook(polaris_conn(auth_type="oidc", oauth2_server_uri=f"{fake_polaris.url}/idp"))
+        props = hook.get_iceberg_rest_properties(catalog="c")
+        assert "oauth2-server-uri" not in props
+        assert props["token"] == "tok-1"
+
+    def test_trino(self, fake_polaris, polaris_conn):
+        props = PolarisHook(polaris_conn(realm="PROD")).get_iceberg_rest_properties(
+            catalog="c", engine="trino"
+        )
+        assert props == {
+            "iceberg.rest-catalog.uri": f"{fake_polaris.url}/api/catalog",
+            "iceberg.rest-catalog.warehouse": "c",
+            "iceberg.rest-catalog.security": "OAUTH2",
+            "iceberg.rest-catalog.oauth2.token": "tok-1",
+            "iceberg.rest-catalog.oauth2.server-uri": f"{fake_polaris.url}{TOKEN_PATH}",
+            "iceberg.rest-catalog.http-headers": "Polaris-Realm: PROD",
+        }
+
+    def test_unknown_engine(self, polaris_conn):
+        with pytest.raises(ValueError, match="engine"):
+            PolarisHook(
+                polaris_conn(login=None, password="t", auth_type="token")
+            ).get_iceberg_rest_properties(
+                catalog="c",
+                engine="flink",  # type: ignore[arg-type]
+            )
+
+    def test_missing_catalog(self, polaris_conn):
+        with pytest.raises(PolarisConnectionError, match="default_catalog"):
+            PolarisHook(polaris_conn()).get_iceberg_rest_properties()
+
+
+class TestManagementHook:
+    CATALOG: ClassVar[dict] = {
+        "type": "INTERNAL",
+        "name": "c1",
+        "properties": {"default-base-location": "file:///tmp/c1"},
+        "storageConfigInfo": {"storageType": "FILE", "allowedLocations": ["file:///tmp"]},
+    }
+
+    def test_create_catalog_from_dict(self, fake_polaris, polaris_conn):
+        fake_polaris.route(
+            "POST", f"{MGMT}/catalogs", lambda r: (201, {**r.json["catalog"], "entityVersion": 1})
+        )
+        created = PolarisManagementHook(polaris_conn()).create_catalog(self.CATALOG)
+        assert created.name == "c1"
+        assert fake_polaris.calls("POST", f"{MGMT}/catalogs")[0].json == {"catalog": self.CATALOG}
+
+    def test_create_catalog_if_exists_skip(self, fake_polaris, polaris_conn):
+        fake_polaris.route("POST", f"{MGMT}/catalogs", _error(409, "exists", "AlreadyExistsException"))
+        fake_polaris.route("GET", f"{MGMT}/catalogs/c1", (200, {**self.CATALOG, "entityVersion": 3}))
+        hook = PolarisManagementHook(polaris_conn())
+        assert hook.create_catalog(self.CATALOG, if_exists="skip").entity_version == 3
+        with pytest.raises(PolarisConflictError):
+            hook.create_catalog(self.CATALOG)
+
+    def test_update_catalog_merges_properties_with_current_version(self, fake_polaris, polaris_conn):
+        current = {
+            **self.CATALOG,
+            "properties": {"default-base-location": "file:///tmp/c1", "a": "1"},
+            "entityVersion": 7,
+        }
+        fake_polaris.route("GET", f"{MGMT}/catalogs/c1", (200, current))
+        fake_polaris.route("PUT", f"{MGMT}/catalogs/c1", (200, current))
+        PolarisManagementHook(polaris_conn()).update_catalog("c1", properties={"b": "2"})
+        body = fake_polaris.calls("PUT", f"{MGMT}/catalogs/c1")[0].json
+        assert body == {
+            "currentEntityVersion": 7,
+            "properties": {"default-base-location": "file:///tmp/c1", "a": "1", "b": "2"},
+        }
+
+    def test_update_catalog_replace_properties(self, fake_polaris, polaris_conn):
+        fake_polaris.route("GET", f"{MGMT}/catalogs/c1", (200, {**self.CATALOG, "entityVersion": 1}))
+        fake_polaris.route("PUT", f"{MGMT}/catalogs/c1", (200, {**self.CATALOG, "entityVersion": 2}))
+        PolarisManagementHook(polaris_conn()).update_catalog(
+            "c1", properties={"default-base-location": "file:///x"}, replace_properties=True
+        )
+        assert fake_polaris.calls("PUT", f"{MGMT}/catalogs/c1")[0].json["properties"] == {
+            "default-base-location": "file:///x"
+        }
+
+    def test_delete_if_missing(self, fake_polaris, polaris_conn):
+        fake_polaris.route("DELETE", f"{MGMT}/catalogs/c1", _error(404, "nope", "NotFoundException"))
+        hook = PolarisManagementHook(polaris_conn())
+        assert hook.delete_catalog("c1", if_missing="skip") is False
+        with pytest.raises(PolarisNotFoundError):
+            hook.delete_catalog("c1")
+        fake_polaris.route("DELETE", f"{MGMT}/catalogs/c2", (204, None))
+        assert hook.delete_catalog("c2") is True
+
+    def test_create_principal_discards_and_masks_secret(self, fake_polaris, polaris_conn):
+        fake_polaris.route(
+            "POST",
+            f"{MGMT}/principals",
+            (
+                201,
+                {
+                    "principal": {"name": "etl", "clientId": "cid"},
+                    "credentials": {"clientId": "cid", "clientSecret": "NEW-SECRET"},
+                },
+            ),
+        )
+        with mock.patch(f"{HOOK_MODULE}.mask_secret") as mask:
+            principal = PolarisManagementHook(polaris_conn()).create_principal(
+                "etl", credential_rotation_required=True
+            )
+        assert principal.to_dict() == {"name": "etl", "clientId": "cid"}
+        mask.assert_any_call("NEW-SECRET")
+        assert fake_polaris.calls("POST", f"{MGMT}/principals")[0].json == {
+            "principal": {"name": "etl"},
+            "credentialRotationRequired": True,
+        }
+
+    def test_create_principal_if_exists_skip(self, fake_polaris, polaris_conn):
+        fake_polaris.route("POST", f"{MGMT}/principals", _error(409, "exists", "AlreadyExistsException"))
+        fake_polaris.route("GET", f"{MGMT}/principals/etl", (200, {"name": "etl", "clientId": "cid"}))
+        assert (
+            PolarisManagementHook(polaris_conn()).create_principal("etl", if_exists="skip").client_id == "cid"
+        )
+
+    def test_roles_and_assignments(self, fake_polaris, polaris_conn):
+        fake_polaris.route("POST", f"{MGMT}/principal-roles", (201, {"name": "etl_role"}))
+        fake_polaris.route("POST", f"{MGMT}/catalogs/c1/catalog-roles", (201, {"name": "writer"}))
+        fake_polaris.route(
+            "PUT", f"{MGMT}/principals/etl/principal-roles", _error(409, "already", "AlreadyExistsException")
+        )
+        fake_polaris.route("PUT", f"{MGMT}/principal-roles/etl_role/catalog-roles/c1", (201, None))
+        hook = PolarisManagementHook(polaris_conn())
+        hook.create_principal_role("etl_role", properties={"team": "data"})
+        hook.create_catalog_role("c1", "writer")
+        hook.assign_principal_role("etl", "etl_role")  # 409 is treated as already assigned
+        hook.assign_catalog_role("etl_role", "c1", "writer")
+        assert fake_polaris.calls("POST", f"{MGMT}/principal-roles")[0].json == {
+            "principalRole": {"name": "etl_role", "federated": False, "properties": {"team": "data"}}
+        }
+        assert fake_polaris.calls("PUT", f"{MGMT}/principal-roles/etl_role/catalog-roles/c1")[0].json == {
+            "catalogRole": {"name": "writer"}
+        }
+
+    def test_create_catalog_role_if_exists_skip(self, fake_polaris, polaris_conn):
+        fake_polaris.route(
+            "POST", f"{MGMT}/catalogs/c1/catalog-roles", _error(409, "exists", "AlreadyExistsException")
+        )
+        fake_polaris.route(
+            "GET", f"{MGMT}/catalogs/c1/catalog-roles/writer", (200, {"name": "writer", "entityVersion": 2})
+        )
+        assert (
+            PolarisManagementHook(polaris_conn())
+            .create_catalog_role("c1", "writer", if_exists="skip")
+            .entity_version
+            == 2
+        )
+
+    def test_grants(self, fake_polaris, polaris_conn):
+        grants = f"{MGMT}/catalogs/c1/catalog-roles/writer/grants"
+        fake_polaris.route("PUT", grants, (201, None))
+        fake_polaris.route("POST", grants, (201, None))
+        fake_polaris.route(
+            "GET", grants, (200, {"grants": [{"type": "catalog", "privilege": "TABLE_READ_DATA"}]})
+        )
+        hook = PolarisManagementHook(polaris_conn())
+        grant = {
+            "type": "table",
+            "namespace": ["sales"],
+            "tableName": "orders",
+            "privilege": "TABLE_WRITE_DATA",
+        }
+        hook.add_grant("c1", "writer", grant)
+        hook.revoke_grant("c1", "writer", grant, cascade=True)
+        assert [g.to_dict() for g in hook.list_grants("c1", "writer")] == [
+            {"type": "catalog", "privilege": "TABLE_READ_DATA"}
+        ]
+        assert fake_polaris.calls("PUT", grants)[0].json == {"grant": grant}
+        revoke = fake_polaris.calls("POST", grants)[0]
+        assert revoke.json == {"grant": grant}
+        assert revoke.query == {"cascade": ["true"]}
+
+    def test_revoke_role_if_missing(self, fake_polaris, polaris_conn):
+        fake_polaris.route(
+            "DELETE", f"{MGMT}/principals/etl/principal-roles/r", _error(404, "nope", "NotFoundException")
+        )
+        assert (
+            PolarisManagementHook(polaris_conn()).revoke_principal_role("etl", "r", if_missing="skip")
+            is False
+        )
+
+
+class TestCatalogHook:
+    def test_encode_namespace(self):
+        assert encode_namespace("a.b") == "a\x1fb"
+        assert encode_namespace(["a.b", "c"]) == "a.b\x1fc"
+        with pytest.raises(ValueError, match="Invalid namespace"):
+            encode_namespace("a..b")
+
+    def test_list_tables_follows_pages_and_encodes_namespace(self, fake_polaris, polaris_conn):
+        def tables(request):
+            if request.query.get("pageToken") == ["p2"]:
+                return 200, {"identifiers": [{"namespace": ["sales", "eu"], "name": "t2"}]}
+            return 200, {
+                "identifiers": [{"namespace": ["sales", "eu"], "name": "t1"}],
+                "next-page-token": "p2",
+            }
+
+        fake_polaris.route("GET", f"{CAT}/v1/c1/namespaces/sales\x1feu/tables", tables)
+        result = PolarisCatalogHook(polaris_conn()).list_tables("sales.eu", catalog="c1")
+        assert [t.name for t in result] == ["t1", "t2"]
+
+    def test_list_namespaces_uses_default_catalog(self, fake_polaris, polaris_conn):
+        fake_polaris.route(
+            "GET", f"{CAT}/v1/analytics/namespaces", (200, {"namespaces": [["sales"], ["hr"]]})
+        )
+        assert PolarisCatalogHook(polaris_conn(default_catalog="analytics")).list_namespaces() == [
+            ["sales"],
+            ["hr"],
+        ]
+
+    def test_get_table_location(self, fake_polaris, polaris_conn):
+        fake_polaris.route(
+            "GET",
+            f"{CAT}/v1/c1/namespaces/sales/tables/orders",
+            (
+                200,
+                {"metadata": {"format-version": 2, "table-uuid": "u", "location": "s3://lake/sales/orders"}},
+            ),
+        )
+        location = PolarisCatalogHook(polaris_conn()).get_table_location("sales", "orders", catalog="c1")
+        assert location == "s3://lake/sales/orders"
+        assert fake_polaris.calls("GET", f"{CAT}/v1/c1/namespaces/sales/tables/orders")[0].query == {
+            "snapshots": ["refs"]
+        }
+
+    POLICY: ClassVar[dict] = {
+        "policy-type": "system.snapshot-expiry",
+        "inheritable": True,
+        "name": "expiry",
+        "version": 0,
+    }
+    POLICIES = f"{CAT}/polaris/v1/c1/namespaces/sales/policies"
+
+    def test_create_policy_serializes_dict_content(self, fake_polaris, polaris_conn):
+        fake_polaris.route(
+            "POST", self.POLICIES, lambda r: (200, {"policy": {**self.POLICY, "content": r.json["content"]}})
+        )
+        policy = PolarisCatalogHook(polaris_conn()).create_policy(
+            "sales",
+            "expiry",
+            "system.snapshot-expiry",
+            content={"version": "2025-02-03", "enable": True},
+            catalog="c1",
+        )
+        assert json.loads(policy.content) == {"version": "2025-02-03", "enable": True}
+        body = fake_polaris.calls("POST", self.POLICIES)[0].json
+        assert body["name"] == "expiry"
+        assert body["type"] == "system.snapshot-expiry"
+        assert json.loads(body["content"]) == {"version": "2025-02-03", "enable": True}
+
+    def test_create_policy_if_exists_update(self, fake_polaris, polaris_conn):
+        old = {**self.POLICY, "content": json.dumps({"enable": False}), "version": 4}
+        fake_polaris.route("POST", self.POLICIES, _error(409, "exists", "AlreadyExistsException"))
+        fake_polaris.route("GET", f"{self.POLICIES}/expiry", (200, {"policy": old}))
+        fake_polaris.route(
+            "PUT", f"{self.POLICIES}/expiry", lambda r: (200, {"policy": {**old, "version": 5}})
+        )
+        hook = PolarisCatalogHook(polaris_conn())
+        hook.create_policy(
+            "sales",
+            "expiry",
+            "system.snapshot-expiry",
+            content={"enable": True},
+            catalog="c1",
+            if_exists="update",
+        )
+        put = fake_polaris.calls("PUT", f"{self.POLICIES}/expiry")[0].json
+        assert put["current-policy-version"] == 4
+        assert json.loads(put["content"]) == {"enable": True}
+
+    def test_create_policy_if_exists_update_is_noop_when_unchanged(self, fake_polaris, polaris_conn):
+        old = {**self.POLICY, "content": json.dumps({"enable": True}), "version": 4}
+        fake_polaris.route("POST", self.POLICIES, _error(409, "exists", "AlreadyExistsException"))
+        fake_polaris.route("GET", f"{self.POLICIES}/expiry", (200, {"policy": old}))
+        hook = PolarisCatalogHook(polaris_conn())
+        result = hook.create_policy(
+            "sales",
+            "expiry",
+            "system.snapshot-expiry",
+            content={"enable": True},
+            catalog="c1",
+            if_exists="update",
+        )
+        assert result.version == 4
+        assert not fake_polaris.calls("PUT", f"{self.POLICIES}/expiry")
+
+    def test_create_policy_if_exists_skip_and_fail(self, fake_polaris, polaris_conn):
+        fake_polaris.route("POST", self.POLICIES, _error(409, "exists", "AlreadyExistsException"))
+        fake_polaris.route("GET", f"{self.POLICIES}/expiry", (200, {"policy": self.POLICY}))
+        hook = PolarisCatalogHook(polaris_conn())
+        assert hook.create_policy("sales", "expiry", "t", catalog="c1", if_exists="skip").name == "expiry"
+        with pytest.raises(PolarisConflictError):
+            hook.create_policy("sales", "expiry", "t", catalog="c1")
+
+    def test_attach_and_detach(self, fake_polaris, polaris_conn):
+        mappings = f"{self.POLICIES}/expiry/mappings"
+        fake_polaris.route("PUT", mappings, _error(409, "already attached", "PolicyAttachException"))
+        fake_polaris.route("POST", mappings, _error(404, "not attached", "NotFoundException"))
+        hook = PolarisCatalogHook(polaris_conn())
+        target = {"type": "table-like", "path": ["sales", "orders"]}
+        hook.attach_policy("sales", "expiry", target, parameters={"k": "v"}, catalog="c1")  # 409 → no-op
+        assert fake_polaris.calls("PUT", mappings)[0].json == {"target": target, "parameters": {"k": "v"}}
+        assert hook.detach_policy("sales", "expiry", target, catalog="c1", if_missing="skip") is False
+
+    def test_drop_policy(self, fake_polaris, polaris_conn):
+        fake_polaris.route("DELETE", f"{self.POLICIES}/expiry", (204, None))
+        assert PolarisCatalogHook(polaris_conn()).drop_policy(
+            "sales", "expiry", catalog="c1", detach_all=True
+        )
+        assert fake_polaris.calls("DELETE", f"{self.POLICIES}/expiry")[0].query == {"detach-all": ["true"]}
+
+    def test_get_applicable_policies(self, fake_polaris, polaris_conn):
+        applicable = {**self.POLICY, "inherited": True, "namespace": ["sales"], "content": "{}"}
+        fake_polaris.route(
+            "GET", f"{CAT}/polaris/v1/c1/applicable-policies", (200, {"applicable-policies": [applicable]})
+        )
+        result = PolarisCatalogHook(polaris_conn()).get_applicable_policies(
+            catalog="c1", namespace="sales.eu", table="orders", policy_type="system.snapshot-expiry"
+        )
+        assert [p.name for p in result] == ["expiry"]
+        query = fake_polaris.calls("GET", f"{CAT}/polaris/v1/c1/applicable-policies")[0].query
+        assert query == {
+            "namespace": ["sales\x1feu"],
+            "target-name": ["orders"],
+            "policyType": ["system.snapshot-expiry"],
+        }
+
+    def test_get_applicable_policies_table_needs_namespace(self, polaris_conn):
+        with pytest.raises(ValueError, match="namespace"):
+            PolarisCatalogHook(polaris_conn()).get_applicable_policies(catalog="c1", table="t")
+
+    def test_send_notification(self, fake_polaris, polaris_conn):
+        path = f"{CAT}/v1/c1/namespaces/sales/tables/orders/notifications"
+        fake_polaris.route("POST", path, (204, None))
+        notification = {
+            "notification-type": "UPDATE",
+            "payload": {
+                "table-name": "orders",
+                "timestamp": 1,
+                "table-uuid": "u",
+                "metadata-location": "s3://m.json",
+            },
+        }
+        PolarisCatalogHook(polaris_conn()).send_notification("sales", "orders", notification, catalog="c1")
+        assert fake_polaris.calls("POST", path)[0].json == notification
+
+
+class TestIcebergCatalog:
+    def test_internal_uses_session_credential_flow_with_realm(self, polaris_conn, fake_polaris):
+        props = PolarisCatalogHook(
+            polaris_conn(realm="PROD", scope="PRINCIPAL_ROLE:r")
+        ).get_iceberg_catalog_properties("c1")
+        assert props == {
+            "type": "rest",
+            "uri": f"{fake_polaris.url}/api/catalog",
+            "warehouse": "c1",
+            "header.Polaris-Realm": "PROD",
+            "credential": "client-id:s3cr3t",
+            "oauth2-server-uri": f"{fake_polaris.url}{TOKEN_PATH}",
+            "scope": "PRINCIPAL_ROLE:r",
+        }
+
+    def test_oidc_basic_uses_refreshing_oauth2_manager(self, polaris_conn):
+        props = PolarisCatalogHook(
+            polaris_conn(auth_type="oidc", oauth2_server_uri="https://idp/token", scope="s")
+        ).get_iceberg_catalog_properties("c1")
+        assert props["auth"] == {
+            "type": "oauth2",
+            "oauth2": {
+                "client_id": "client-id",
+                "client_secret": "s3cr3t",
+                "token_url": "https://idp/token",
+                "scope": "s",
+            },
+        }
+        assert "credential" not in props
+
+    def test_oidc_with_audience_uses_credential_flow(self, polaris_conn):
+        props = PolarisCatalogHook(
+            polaris_conn(auth_type="oidc", oauth2_server_uri="https://idp/token", audience="aud")
+        ).get_iceberg_catalog_properties("c1")
+        assert props["credential"] == "client-id:s3cr3t"
+        assert props["audience"] == "aud"
+        assert "auth" not in props
+
+    def test_token_and_tls(self, polaris_conn):
+        props = PolarisCatalogHook(
+            polaris_conn(login=None, password="tok", auth_type="token", verify="/ca.pem")
+        ).get_iceberg_catalog_properties("c1")
+        assert props["token"] == "tok"
+        assert props["ssl"] == {"cabundle": "/ca.pem"}
+
+    def test_get_iceberg_catalog_builds_rest_catalog(self, polaris_conn):
+        pytest.importorskip("pyiceberg")
+        with mock.patch("pyiceberg.catalog.rest.RestCatalog") as rest_catalog:
+            PolarisCatalogHook(polaris_conn()).get_iceberg_catalog("c1", **{"s3.region": "eu-west-1"})
+        name, kwargs = rest_catalog.call_args.args[0], rest_catalog.call_args.kwargs
+        assert name == "polaris-polaris_test"
+        assert kwargs["warehouse"] == "c1"
+        assert kwargs["s3.region"] == "eu-west-1"
