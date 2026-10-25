@@ -24,7 +24,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, Literal, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 from urllib.parse import urlsplit, urlunsplit
 
 import requests
@@ -79,6 +79,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
 
     from apache_polaris.sdk.catalog.models.applicable_policy import ApplicablePolicy
+    from apache_polaris.sdk.catalog.models.load_policy_response import LoadPolicyResponse
     from apache_polaris.sdk.catalog.models.policy import Policy
     from apache_polaris.sdk.catalog.models.table_identifier import TableIdentifier
     from apache_polaris.sdk.management import PrincipalWithCredentials
@@ -116,6 +117,7 @@ REALM_ERROR_TYPE = "MissingOrInvalidRealm"
 
 _SDK_API_EXCEPTIONS = (CatalogApiException, ManagementApiException)
 _T = TypeVar("_T")
+_M = TypeVar("_M")
 
 
 def _as_bool_or_path(value: Any) -> bool | str:
@@ -132,7 +134,7 @@ def _as_bool_or_path(value: Any) -> bool | str:
     return str(value)
 
 
-def _namespace_parts(namespace: str | Sequence[str]) -> list[str]:
+def namespace_parts(namespace: str | Sequence[str]) -> list[str]:
     """Split ``"a.b"`` into ``["a", "b"]``; pass a list to use names that contain dots."""
     parts = namespace.split(".") if isinstance(namespace, str) else list(namespace)
     if not parts or any(not part for part in parts):
@@ -142,7 +144,7 @@ def _namespace_parts(namespace: str | Sequence[str]) -> list[str]:
 
 def encode_namespace(namespace: str | Sequence[str]) -> str:
     """Encode a namespace for a Polaris URL path parameter (levels joined by the unit separator)."""
-    return NAMESPACE_SEPARATOR.join(_namespace_parts(namespace))
+    return NAMESPACE_SEPARATOR.join(namespace_parts(namespace))
 
 
 def _jwt_expiry(token: str) -> float | None:
@@ -159,6 +161,20 @@ def _jwt_expiry(token: str) -> float | None:
         return float(exp) if exp is not None else None
     except (IndexError, ValueError, TypeError, AttributeError):
         return None
+
+
+def _from_dict(model_cls: type[_M], data: dict[str, Any]) -> _M:
+    """Build an SDK model from Polaris's JSON shape; the SDK returns ``None`` only for ``None`` input."""
+    model = model_cls.from_dict(data)  # type: ignore[attr-defined]
+    if model is None:
+        raise ValueError(f"Cannot build {model_cls.__name__} from {data!r}")
+    return model
+
+
+def _policy(response: LoadPolicyResponse) -> Policy:
+    if response.policy is None:
+        raise PolarisApiError(200, "Polaris returned a policy response without a policy")
+    return response.policy
 
 
 def _error_details(body: str | bytes | None) -> tuple[str | None, str | None]:
@@ -386,8 +402,7 @@ class PolarisHook(BaseHook):
         """
         config = self.config
         if config.auth_type == AUTH_TOKEN:
-            assert config.token is not None
-            return config.token
+            return cast("str", config.token)  # validated by PolarisConnectionConfig
         with self._token_lock:
             if force_refresh or self._token is None or time.monotonic() >= self._token_expires_at:
                 self._token, self._token_expires_at = self._fetch_token()
@@ -396,7 +411,10 @@ class PolarisHook(BaseHook):
     def _fetch_token(self) -> tuple[str, float]:
         """Run the OAuth2 client-credentials grant; return ``(token, monotonic refresh deadline)``."""
         config = self.config
-        assert config.token_url is not None and config.client_id and config.client_secret
+        # PolarisConnectionConfig guarantees these for auth types other than "token".
+        token_url, client_id, client_secret = cast(
+            "tuple[str, str, str]", (config.token_url, config.client_id, config.client_secret)
+        )
         data: dict[str, str] = {"grant_type": "client_credentials"}
         for key, value in (
             ("scope", config.scope),
@@ -407,9 +425,9 @@ class PolarisHook(BaseHook):
                 data[key] = value
         auth: tuple[str, str] | None = None
         if config.client_auth_method == "client_secret_basic":
-            auth = (config.client_id, config.client_secret)
+            auth = (client_id, client_secret)
         else:
-            data["client_id"], data["client_secret"] = config.client_id, config.client_secret
+            data["client_id"], data["client_secret"] = client_id, client_secret
         headers = {"Accept": "application/json"}
         if config.auth_type == AUTH_INTERNAL:
             # Polaris tokens are realm-bound; the identity provider never sees Polaris headers.
@@ -417,7 +435,7 @@ class PolarisHook(BaseHook):
 
         try:
             response = requests.post(
-                config.token_url,
+                token_url,
                 data=data,
                 headers=headers,
                 auth=auth,
@@ -622,7 +640,7 @@ class PolarisHook(BaseHook):
                     "access."
                 )
             return True, "Authenticated and listed catalogs."
-        except Exception as e:  # noqa: BLE001  # report any failure in the UI instead of raising
+        except Exception as e:  # report any failure in the UI instead of raising
             return False, str(e)
 
     # ---- Engine configuration -----------------------------------------------------------------
@@ -715,8 +733,7 @@ class PolarisManagementHook(PolarisHook):
         :param if_exists: ``"skip"`` returns the existing catalog instead of failing. The existing
             catalog is not compared with or updated to ``catalog``.
         """
-        model = catalog if isinstance(catalog, Catalog) else Catalog.from_dict(catalog)
-        assert model is not None
+        model = catalog if isinstance(catalog, Catalog) else _from_dict(Catalog, catalog)
         try:
             return self.call(self.management_api.create_catalog, CreateCatalogRequest(catalog=model))
         except PolarisConflictError:
@@ -925,9 +942,7 @@ class PolarisManagementHook(PolarisHook):
 
     @staticmethod
     def _grant(grant: GrantResource | dict[str, Any]) -> GrantResource:
-        model = grant if isinstance(grant, GrantResource) else GrantResource.from_dict(grant)
-        assert model is not None
-        return model
+        return grant if isinstance(grant, GrantResource) else _from_dict(GrantResource, grant)
 
     def list_grants(self, catalog_name: str, catalog_role_name: str) -> list[GrantResource]:
         """Return the privileges granted to a catalog role."""
@@ -1060,8 +1075,7 @@ class PolarisCatalogHook(PolarisHook):
             encode_namespace(namespace),
             policy_name,
         )
-        assert response.policy is not None
-        return response.policy
+        return _policy(response)
 
     def create_policy(
         self,
@@ -1096,8 +1110,7 @@ class PolarisCatalogHook(PolarisHook):
                 return self.update_policy(namespace, policy_name, content, description, catalog, existing)
             self.log.info("Policy %r already exists; skipping.", policy_name)
             return existing
-        assert response.policy is not None
-        return response.policy
+        return _policy(response)
 
     def update_policy(
         self,
@@ -1127,8 +1140,7 @@ class PolarisCatalogHook(PolarisHook):
             policy_name,
             request,
         )
-        assert response.policy is not None
-        return response.policy
+        return _policy(response)
 
     def drop_policy(
         self,

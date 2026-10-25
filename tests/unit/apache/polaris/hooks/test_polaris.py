@@ -41,6 +41,7 @@ from airflow.providers.apache.polaris.hooks.polaris import (
     PolarisManagementHook,
     encode_namespace,
 )
+
 from unit.apache.polaris.conftest import TOKEN_PATH
 
 HOOK_MODULE = "airflow.providers.apache.polaris.hooks.polaris"

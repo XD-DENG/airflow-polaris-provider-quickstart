@@ -44,6 +44,7 @@ def get_provider_info():
             {
                 "integration-name": "Apache Polaris",
                 "python-modules": [
+                    "airflow.providers.apache.polaris.operators.base",
                     "airflow.providers.apache.polaris.operators.catalog",
                     "airflow.providers.apache.polaris.operators.principal",
                     "airflow.providers.apache.polaris.operators.rbac",
