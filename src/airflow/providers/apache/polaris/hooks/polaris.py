@@ -81,6 +81,7 @@ if TYPE_CHECKING:
     from apache_polaris.sdk.catalog.models.applicable_policy import ApplicablePolicy
     from apache_polaris.sdk.catalog.models.load_policy_response import LoadPolicyResponse
     from apache_polaris.sdk.catalog.models.policy import Policy
+    from apache_polaris.sdk.catalog.models.policy_identifier import PolicyIdentifier
     from apache_polaris.sdk.catalog.models.table_identifier import TableIdentifier
     from apache_polaris.sdk.management import PrincipalWithCredentials
     from pyiceberg.catalog.rest import RestCatalog
@@ -1064,6 +1065,20 @@ class PolarisCatalogHook(PolarisHook):
     @staticmethod
     def _content(content: str | dict[str, Any] | None) -> str | None:
         return json.dumps(content) if isinstance(content, dict) else content
+
+    def list_policies(
+        self, namespace: str | Sequence[str], catalog: str | None = None, policy_type: str | None = None
+    ) -> list[PolicyIdentifier]:
+        """Return the identifiers of the policies defined in a namespace (follows pagination)."""
+        prefix, encoded = self.resolve_catalog(catalog), encode_namespace(namespace)
+
+        def fetch(page_token: str | None) -> tuple[list[PolicyIdentifier], str | None]:
+            response = self.call(
+                self.policy_api.list_policies, prefix, encoded, page_token=page_token, policy_type=policy_type
+            )
+            return list(response.identifiers or []), response.next_page_token
+
+        return list(self._iter_pages(fetch))
 
     def load_policy(
         self, namespace: str | Sequence[str], policy_name: str, catalog: str | None = None

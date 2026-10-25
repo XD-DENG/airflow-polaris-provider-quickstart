@@ -700,6 +700,17 @@ class TestCatalogHook:
         with pytest.raises(PolarisConflictError):
             hook.create_policy("sales", "expiry", "t", catalog="c1")
 
+    def test_list_policies(self, fake_polaris, polaris_conn):
+        def policies(request):
+            if request.query.get("pageToken") == ["p2"]:
+                return 200, {"identifiers": [{"namespace": ["sales"], "name": "b"}]}
+            return 200, {"identifiers": [{"namespace": ["sales"], "name": "a"}], "next-page-token": "p2"}
+
+        fake_polaris.route("GET", self.POLICIES, policies)
+        result = PolarisCatalogHook(polaris_conn()).list_policies("sales", catalog="c1", policy_type="t")
+        assert [p.name for p in result] == ["a", "b"]
+        assert fake_polaris.calls("GET", self.POLICIES)[0].query == {"policyType": ["t"]}
+
     def test_attach_and_detach(self, fake_polaris, polaris_conn):
         mappings = f"{self.POLICIES}/expiry/mappings"
         fake_polaris.route("PUT", mappings, _error(409, "already attached", "PolicyAttachException"))
