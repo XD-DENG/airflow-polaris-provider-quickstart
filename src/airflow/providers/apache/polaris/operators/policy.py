@@ -28,10 +28,10 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
-from airflow.providers.apache.polaris.hooks.polaris import IfMissing, PolarisCatalogHook, namespace_parts
-from airflow.providers.apache.polaris.operators.base import PolarisBaseOperator
+from airflow.providers.apache.polaris.hooks.polaris import IfMissing, IfPolicyExists, namespace_parts
+from airflow.providers.apache.polaris.operators.base import PolarisCatalogOperator
 
 if TYPE_CHECKING:
     from apache_polaris.sdk.catalog.models.applicable_policy import ApplicablePolicy
@@ -67,7 +67,7 @@ def policy_to_dict(policy: Policy | ApplicablePolicy) -> dict[str, Any]:
     return result
 
 
-class PolarisCreatePolicyOperator(PolarisBaseOperator[PolarisCatalogHook]):
+class PolarisCreatePolicyOperator(PolarisCatalogOperator):
     """
     Create a policy in a namespace, or bring an existing one up to date.
 
@@ -88,7 +88,6 @@ class PolarisCreatePolicyOperator(PolarisBaseOperator[PolarisCatalogHook]):
     :return: The policy as a dict, with ``content`` parsed.
     """
 
-    hook_class = PolarisCatalogHook
     template_fields: Sequence[str] = (
         "namespace",
         "policy_name",
@@ -109,7 +108,7 @@ class PolarisCreatePolicyOperator(PolarisBaseOperator[PolarisCatalogHook]):
         content: dict[str, Any] | str | None = None,
         description: str | None = None,
         catalog: str | None = None,
-        if_exists: Literal["fail", "skip", "update"] = "update",
+        if_exists: IfPolicyExists = "update",
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -134,7 +133,7 @@ class PolarisCreatePolicyOperator(PolarisBaseOperator[PolarisCatalogHook]):
         return policy_to_dict(policy)
 
 
-class PolarisDropPolicyOperator(PolarisBaseOperator[PolarisCatalogHook]):
+class PolarisDropPolicyOperator(PolarisCatalogOperator):
     """
     Drop a policy.
 
@@ -148,7 +147,6 @@ class PolarisDropPolicyOperator(PolarisBaseOperator[PolarisCatalogHook]):
     :return: ``True`` if dropped, ``False`` if it did not exist.
     """
 
-    hook_class = PolarisCatalogHook
     template_fields: Sequence[str] = ("namespace", "policy_name", "catalog", "polaris_conn_id")
 
     def __init__(
@@ -178,7 +176,7 @@ class PolarisDropPolicyOperator(PolarisBaseOperator[PolarisCatalogHook]):
         )
 
 
-class PolarisAttachPolicyOperator(PolarisBaseOperator[PolarisCatalogHook]):
+class PolarisAttachPolicyOperator(PolarisCatalogOperator):
     """
     Attach a policy to a catalog, namespace or table. Re-attaching is a no-op.
 
@@ -195,7 +193,6 @@ class PolarisAttachPolicyOperator(PolarisBaseOperator[PolarisCatalogHook]):
     :param polaris_conn_id: :ref:`Polaris connection id <howto/connection:polaris>`.
     """
 
-    hook_class = PolarisCatalogHook
     template_fields: Sequence[str] = (
         "namespace",
         "policy_name",
@@ -229,7 +226,7 @@ class PolarisAttachPolicyOperator(PolarisBaseOperator[PolarisCatalogHook]):
         )
 
 
-class PolarisDetachPolicyOperator(PolarisBaseOperator[PolarisCatalogHook]):
+class PolarisDetachPolicyOperator(PolarisCatalogOperator):
     """
     Detach a policy from a catalog, namespace or table.
 
@@ -246,7 +243,6 @@ class PolarisDetachPolicyOperator(PolarisBaseOperator[PolarisCatalogHook]):
     :return: ``True`` if detached, ``False`` if it was not attached.
     """
 
-    hook_class = PolarisCatalogHook
     template_fields: Sequence[str] = ("namespace", "policy_name", "target", "catalog", "polaris_conn_id")
     template_fields_renderers = {"target": "json"}
 
@@ -273,7 +269,7 @@ class PolarisDetachPolicyOperator(PolarisBaseOperator[PolarisCatalogHook]):
         )
 
 
-class PolarisGetApplicablePoliciesOperator(PolarisBaseOperator[PolarisCatalogHook]):
+class PolarisGetApplicablePoliciesOperator(PolarisCatalogOperator):
     """
     Resolve the policies in effect on a catalog, namespace or table (inheritance applied by Polaris).
 
@@ -301,7 +297,6 @@ class PolarisGetApplicablePoliciesOperator(PolarisBaseOperator[PolarisCatalogHoo
     :param polaris_conn_id: :ref:`Polaris connection id <howto/connection:polaris>`.
     """
 
-    hook_class = PolarisCatalogHook
     template_fields: Sequence[str] = ("catalog", "namespace", "table", "policy_types", "polaris_conn_id")
 
     def __init__(

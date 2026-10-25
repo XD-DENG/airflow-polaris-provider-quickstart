@@ -21,14 +21,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-from airflow.providers.apache.polaris.hooks.polaris import IfExists, IfMissing, PolarisManagementHook
-from airflow.providers.apache.polaris.operators.base import PolarisBaseOperator
+from airflow.providers.apache.polaris.operators.base import PolarisManagementOperator
 
 if TYPE_CHECKING:
+    from airflow.providers.apache.polaris.hooks.polaris import IfExists, IfMissing
     from airflow.providers.common.compat.sdk import Context
 
 
-class PolarisCreatePrincipalOperator(PolarisBaseOperator[PolarisManagementHook]):
+class PolarisCreatePrincipalOperator(PolarisManagementOperator):
     """
     Create a Polaris principal (a service identity).
 
@@ -51,7 +51,6 @@ class PolarisCreatePrincipalOperator(PolarisBaseOperator[PolarisManagementHook])
     :return: The principal as a dict (name, client id, properties); never credentials.
     """
 
-    hook_class = PolarisManagementHook
     template_fields: Sequence[str] = ("principal_name", "properties", "polaris_conn_id")
     template_fields_renderers = {"properties": "json"}
 
@@ -80,7 +79,7 @@ class PolarisCreatePrincipalOperator(PolarisBaseOperator[PolarisManagementHook])
         return principal.to_dict()
 
 
-class PolarisDeletePrincipalOperator(PolarisBaseOperator[PolarisManagementHook]):
+class PolarisDeletePrincipalOperator(PolarisManagementOperator):
     """
     Delete a Polaris principal.
 
@@ -95,7 +94,6 @@ class PolarisDeletePrincipalOperator(PolarisBaseOperator[PolarisManagementHook])
     :return: ``True`` if deleted, ``False`` if it did not exist.
     """
 
-    hook_class = PolarisManagementHook
     template_fields: Sequence[str] = ("principal_name", "polaris_conn_id")
 
     def __init__(self, *, principal_name: str, if_missing: IfMissing = "skip", **kwargs: Any) -> None:

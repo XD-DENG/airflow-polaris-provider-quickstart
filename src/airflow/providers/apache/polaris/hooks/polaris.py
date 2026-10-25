@@ -24,7 +24,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast, get_args
 from urllib.parse import urlsplit, urlunsplit
 
 import requests
@@ -77,7 +77,7 @@ from airflow.providers.apache.polaris.exceptions import (
 from airflow.providers.common.compat.sdk import BaseHook, mask_secret
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
+    from collections.abc import Callable, Sequence
 
     from apache_polaris.sdk.catalog.models.applicable_policy import ApplicablePolicy
     from apache_polaris.sdk.catalog.models.load_policy_response import LoadPolicyResponse
@@ -93,12 +93,7 @@ AuthType = Literal["internal", "oidc", "token"]
 ClientAuthMethod = Literal["client_secret_basic", "client_secret_post"]
 IfExists = Literal["fail", "skip"]
 IfMissing = Literal["fail", "skip"]
-
-AUTH_INTERNAL: AuthType = "internal"
-AUTH_OIDC: AuthType = "oidc"
-AUTH_TOKEN: AuthType = "token"
-AUTH_TYPES: tuple[AuthType, ...] = (AUTH_INTERNAL, AUTH_OIDC, AUTH_TOKEN)
-CLIENT_AUTH_METHODS: tuple[ClientAuthMethod, ...] = ("client_secret_basic", "client_secret_post")
+IfPolicyExists = Literal["fail", "skip", "update"]
 
 DEFAULT_REALM_HEADER = "Polaris-Realm"
 DEFAULT_SCOPE = "PRINCIPAL_ROLE:ALL"
@@ -117,9 +112,18 @@ FALLBACK_TOKEN_TTL = 300
 NAMESPACE_SEPARATOR = "\x1f"
 REALM_ERROR_TYPE = "MissingOrInvalidRealm"
 
+#: Iceberg Java catalog property -> Trino ``iceberg.rest-catalog.*`` property.
+_TRINO_KEYS = {
+    "uri": "uri",
+    "warehouse": "warehouse",
+    "token": "oauth2.token",
+    "oauth2-server-uri": "oauth2.server-uri",
+}
+
 _SDK_API_EXCEPTIONS = (CatalogApiException, ManagementApiException)
 _T = TypeVar("_T")
 _M = TypeVar("_M")
+_C = TypeVar("_C", CatalogApiClient, ManagementApiClient)
 
 
 def _as_bool_or_path(value: Any) -> bool | str:
@@ -165,12 +169,16 @@ def _jwt_expiry(token: str) -> float | None:
         return None
 
 
-def _from_dict(model_cls: type[_M], data: dict[str, Any]) -> _M:
-    """Build an SDK model from Polaris's JSON shape; the SDK returns ``None`` only for ``None`` input."""
-    model = model_cls.from_dict(data)  # type: ignore[attr-defined]
-    if model is None:
-        raise ValueError(f"Cannot build {model_cls.__name__} from {data!r}")
-    return model
+def _model(model_cls: type[_M], value: _M | dict[str, Any]) -> _M:
+    """Return ``value`` as an SDK model, building it from Polaris's JSON shape if it is a dict."""
+    if isinstance(value, model_cls):
+        return value
+    return cast("_M", model_cls.from_dict(value))  # type: ignore[attr-defined]
+
+
+def _action(method: Callable[..., Any]) -> str:
+    """Readable name of an SDK method for log messages, e.g. ``revoke grant from catalog role``."""
+    return getattr(method, "__name__", "call").replace("_", " ")
 
 
 def _policy(response: LoadPolicyResponse) -> Policy:
@@ -250,16 +258,17 @@ class PolarisConnectionConfig:
             return str(value).strip() or None if value is not None else None
 
         conn_id = conn.conn_id
-        auth_type = (opt("auth_type") or AUTH_INTERNAL).lower()
-        if auth_type not in AUTH_TYPES:
+        auth_type = (opt("auth_type") or "internal").lower()
+        if auth_type not in get_args(AuthType):
             raise PolarisConnectionError(
-                f"Connection {conn_id!r}: unknown auth_type {auth_type!r}; expected one of {AUTH_TYPES}."
+                f"Connection {conn_id!r}: unknown auth_type {auth_type!r}; "
+                f"expected one of {get_args(AuthType)}."
             )
         client_auth_method = (opt("client_auth_method") or "client_secret_basic").lower()
-        if client_auth_method not in CLIENT_AUTH_METHODS:
+        if client_auth_method not in get_args(ClientAuthMethod):
             raise PolarisConnectionError(
                 f"Connection {conn_id!r}: unknown client_auth_method {client_auth_method!r}; "
-                f"expected one of {CLIENT_AUTH_METHODS}."
+                f"expected one of {get_args(ClientAuthMethod)}."
             )
 
         base_url = cls._base_url(conn)
@@ -268,7 +277,7 @@ class PolarisConnectionConfig:
         login, password = conn.login or None, conn.password or None
         scope, token_url = opt("scope"), opt("oauth2_server_uri")
 
-        if auth_type == AUTH_TOKEN:
+        if auth_type == "token":
             if not password:
                 raise PolarisConnectionError(
                     f"Connection {conn_id!r}: auth_type 'token' needs the bearer token in Password."
@@ -283,7 +292,7 @@ class PolarisConnectionConfig:
                     f"Client Secret (Password); {missing} is empty."
                 )
             client_id, client_secret, token = login, password, None
-            if auth_type == AUTH_INTERNAL:
+            if auth_type == "internal":
                 scope = scope or DEFAULT_SCOPE
                 bad = [
                     s
@@ -313,7 +322,7 @@ class PolarisConnectionConfig:
         return cls(
             conn_id=conn_id,
             base_url=base_url,
-            auth_type=auth_type,
+            auth_type=cast("AuthType", auth_type),
             client_id=client_id,
             client_secret=client_secret,
             token=token,
@@ -321,9 +330,9 @@ class PolarisConnectionConfig:
             realm_header=opt("realm_header") or DEFAULT_REALM_HEADER,
             scope=scope,
             token_url=token_url,
-            audience=opt("audience") if auth_type == AUTH_OIDC else None,
-            resource=opt("resource") if auth_type == AUTH_OIDC else None,
-            client_auth_method=client_auth_method,
+            audience=opt("audience") if auth_type == "oidc" else None,
+            resource=opt("resource") if auth_type == "oidc" else None,
+            client_auth_method=cast("ClientAuthMethod", client_auth_method),
             default_catalog=opt("default_catalog"),
             verify=_as_bool_or_path(extra.get("verify")),
             catalog_url=catalog_url,
@@ -403,7 +412,7 @@ class PolarisHook(BaseHook):
         :param force_refresh: Fetch a new token even if the cached one has not expired.
         """
         config = self.config
-        if config.auth_type == AUTH_TOKEN:
+        if config.auth_type == "token":
             return cast("str", config.token)  # validated by PolarisConnectionConfig
         with self._token_lock:
             if force_refresh or self._token is None or time.monotonic() >= self._token_expires_at:
@@ -431,7 +440,7 @@ class PolarisHook(BaseHook):
         else:
             data["client_id"], data["client_secret"] = client_id, client_secret
         headers = {"Accept": "application/json"}
-        if config.auth_type == AUTH_INTERNAL:
+        if config.auth_type == "internal":
             # Polaris tokens are realm-bound; the identity provider never sees Polaris headers.
             headers.update(config.realm_headers)
 
@@ -510,28 +519,23 @@ class PolarisHook(BaseHook):
 
     # ---- SDK clients --------------------------------------------------------------------------
 
-    def _configure(self, configuration: CatalogConfiguration | ManagementConfiguration) -> None:
-        verify = self.config.verify
-        configuration.verify_ssl = verify is not False
-        if isinstance(verify, str):
-            configuration.ssl_ca_cert = verify
-
-    def _realm_client_kwargs(self) -> dict[str, str]:
-        if not self.config.realm:
-            return {}
-        return {"header_name": self.config.realm_header, "header_value": self.config.realm}
+    def _api_client(self, client_cls: type[_C], configuration_cls: type[Any], host: str) -> _C:
+        """Build an SDK API client with this connection's TLS settings and realm header."""
+        config = self.config
+        configuration = configuration_cls(host=host)
+        configuration.verify_ssl = config.verify is not False
+        if isinstance(config.verify, str):
+            configuration.ssl_ca_cert = config.verify
+        realm = {"header_name": config.realm_header, "header_value": config.realm} if config.realm else {}
+        return client_cls(configuration, **realm)
 
     @cached_property
     def _management_client(self) -> ManagementApiClient:
-        configuration = ManagementConfiguration(host=self.config.management_url)
-        self._configure(configuration)
-        return ManagementApiClient(configuration, **self._realm_client_kwargs())
+        return self._api_client(ManagementApiClient, ManagementConfiguration, self.config.management_url)
 
     @cached_property
     def _catalog_client(self) -> CatalogApiClient:
-        configuration = CatalogConfiguration(host=self.config.catalog_url)
-        self._configure(configuration)
-        return CatalogApiClient(configuration, **self._realm_client_kwargs())
+        return self._api_client(CatalogApiClient, CatalogConfiguration, self.config.catalog_url)
 
     @cached_property
     def management_api(self) -> PolarisDefaultApi:
@@ -585,7 +589,7 @@ class PolarisHook(BaseHook):
             try:
                 return method(*args, **kwargs)
             except _SDK_API_EXCEPTIONS as e:
-                if e.status == 401 and not refreshed and self.config.auth_type != AUTH_TOKEN:
+                if e.status == 401 and not refreshed and self.config.auth_type != "token":
                     self.log.info("Polaris returned 401; refreshing the token and retrying once.")
                     refreshed = True
                     continue
@@ -596,7 +600,7 @@ class PolarisHook(BaseHook):
         message, error_type = _error_details(e.body)
         message = message or e.reason or "no error message"
         if status == 401:
-            if self.config.auth_type == AUTH_TOKEN:
+            if self.config.auth_type == "token":
                 hint = (
                     "The bearer token in Password is invalid or has expired; "
                     "auth_type 'token' cannot refresh it."
@@ -674,38 +678,70 @@ class PolarisHook(BaseHook):
             ``default_catalog``.
         :param engine: ``"spark"`` or ``"trino"``.
         """
+        if engine not in ("spark", "trino"):
+            raise ValueError(f"engine must be 'spark' or 'trino', got {engine!r}")
         config = self.config
-        warehouse = self.resolve_catalog(catalog)
-        token = self.get_token()
+        props = {
+            "uri": config.catalog_url,
+            "warehouse": self.resolve_catalog(catalog),
+            "token": self.get_token(),
+        }
+        if config.auth_type == "internal":
+            props["oauth2-server-uri"] = config.token_url or ""
         if engine == "spark":
-            props = {"uri": config.catalog_url, "warehouse": warehouse, "token": token}
-            if config.auth_type == AUTH_INTERNAL:
-                props["oauth2-server-uri"] = config.token_url or ""
             if config.realm:
                 props[f"header.{config.realm_header}"] = config.realm
             return props
-        if engine == "trino":
-            props = {
-                "iceberg.rest-catalog.uri": config.catalog_url,
-                "iceberg.rest-catalog.warehouse": warehouse,
-                "iceberg.rest-catalog.security": "OAUTH2",
-                "iceberg.rest-catalog.oauth2.token": token,
-            }
-            if config.auth_type == AUTH_INTERNAL:
-                props["iceberg.rest-catalog.oauth2.server-uri"] = config.token_url or ""
-            if config.realm:
-                props["iceberg.rest-catalog.http-headers"] = f"{config.realm_header}: {config.realm}"
-            return props
-        raise ValueError(f"engine must be 'spark' or 'trino', got {engine!r}")
+        trino = {f"iceberg.rest-catalog.{_TRINO_KEYS[key]}": value for key, value in props.items()}
+        trino["iceberg.rest-catalog.security"] = "OAUTH2"
+        if config.realm:
+            trino["iceberg.rest-catalog.http-headers"] = f"{config.realm_header}: {config.realm}"
+        return trino
 
-    @staticmethod
-    def _iter_pages(fetch: Callable[[str | None], tuple[list[_T], str | None]]) -> Iterator[_T]:
+    # ---- Helpers ------------------------------------------------------------------------------
+
+    def _paginate(self, method: Callable[..., Any], *args: Any, items: str, **kwargs: Any) -> list[Any]:
+        """Call a paginated SDK list method until ``next-page-token`` runs out; return every item."""
+        result: list[Any] = []
         page_token: str | None = None
         while True:
-            items, page_token = fetch(page_token)
-            yield from items
+            response = self.call(method, *args, page_token=page_token, **kwargs)
+            result.extend(getattr(response, items) or [])
+            page_token = response.next_page_token
             if not page_token:
-                return
+                return result
+
+    def _create_or_get(
+        self, if_exists: IfExists, what: str, create: Callable[[], _T], get: Callable[[], _T]
+    ) -> _T:
+        """Run ``create``; if the entity already exists and ``if_exists="skip"``, return ``get()``."""
+        try:
+            return create()
+        except PolarisConflictError:
+            if if_exists == "skip":
+                self.log.info("%s already exists; skipping.", what)
+                return get()
+            raise
+
+    def _skip_missing(
+        self, if_missing: IfMissing, method: Callable[..., Any], *args: Any, **kwargs: Any
+    ) -> bool:
+        """Call a delete/revoke/detach method; ``False`` if the entity was missing and skipped."""
+        try:
+            self.call(method, *args, **kwargs)
+        except PolarisNotFoundError:
+            if if_missing == "skip":
+                self.log.info("Nothing to %s: not found.", _action(method))
+                return False
+            raise
+        return True
+
+    def _ignore_conflict(self, method: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
+        """Call an assign/attach method; an existing assignment or attachment counts as success."""
+        try:
+            self.call(method, *args, **kwargs)
+        except PolarisConflictError:
+            self.log.info("Nothing to %s: already in place.", _action(method))
 
 
 class PolarisManagementHook(PolarisHook):
@@ -739,14 +775,13 @@ class PolarisManagementHook(PolarisHook):
         :param if_exists: ``"skip"`` returns the existing catalog instead of failing. The existing
             catalog is not compared with or updated to ``catalog``.
         """
-        model = catalog if isinstance(catalog, Catalog) else _from_dict(Catalog, catalog)
-        try:
-            return self.call(self.management_api.create_catalog, CreateCatalogRequest(catalog=model))
-        except PolarisConflictError:
-            if if_exists == "skip":
-                self.log.info("Catalog %r already exists; skipping.", model.name)
-                return self.get_catalog(model.name)
-            raise
+        model = _model(Catalog, catalog)
+        return self._create_or_get(
+            if_exists,
+            f"Catalog {model.name!r}",
+            lambda: self.call(self.management_api.create_catalog, CreateCatalogRequest(catalog=model)),
+            lambda: self.get_catalog(model.name),
+        )
 
     def update_catalog(
         self,
@@ -772,11 +807,7 @@ class PolarisManagementHook(PolarisHook):
                 {} if replace_properties else (current.properties.to_dict() if current.properties else {})
             )
             merged = {**existing, **properties}
-        storage = (
-            StorageConfigInfo.from_dict(storage_config_info)
-            if isinstance(storage_config_info, dict)
-            else storage_config_info
-        )
+        storage = _model(StorageConfigInfo, storage_config_info) if storage_config_info else None
         request = UpdateCatalogRequest(
             current_entity_version=current.entity_version, properties=merged, storage_config_info=storage
         )
@@ -788,7 +819,7 @@ class PolarisManagementHook(PolarisHook):
 
         :return: ``True`` if deleted, ``False`` if it was missing and ``if_missing="skip"``.
         """
-        return self._delete(lambda: self.call(self.management_api.delete_catalog, catalog_name), if_missing)
+        return self._skip_missing(if_missing, self.management_api.delete_catalog, catalog_name)
 
     # ---- Principals ---------------------------------------------------------------------------
 
@@ -821,22 +852,20 @@ class PolarisManagementHook(PolarisHook):
             principal=Principal(name=principal_name, properties=properties),
             credential_rotation_required=credential_rotation_required,
         )
-        try:
+
+        def create() -> Principal:
             created: PrincipalWithCredentials = self.call(self.management_api.create_principal, request)
-        except PolarisConflictError:
-            if if_exists == "skip":
-                self.log.info("Principal %r already exists; skipping.", principal_name)
-                return self.get_principal(principal_name)
-            raise
-        if created.credentials is not None and created.credentials.client_secret is not None:
-            mask_secret(created.credentials.client_secret.get_secret_value())
-        return created.principal
+            if created.credentials is not None and created.credentials.client_secret is not None:
+                mask_secret(created.credentials.client_secret.get_secret_value())
+            return created.principal
+
+        return self._create_or_get(
+            if_exists, f"Principal {principal_name!r}", create, lambda: self.get_principal(principal_name)
+        )
 
     def delete_principal(self, principal_name: str, if_missing: IfMissing = "fail") -> bool:
         """Delete a principal. Returns ``False`` if it was missing and ``if_missing="skip"``."""
-        return self._delete(
-            lambda: self.call(self.management_api.delete_principal, principal_name), if_missing
-        )
+        return self._skip_missing(if_missing, self.management_api.delete_principal, principal_name)
 
     # ---- Principal roles ----------------------------------------------------------------------
 
@@ -851,34 +880,28 @@ class PolarisManagementHook(PolarisHook):
         request = CreatePrincipalRoleRequest(
             principal_role=PrincipalRole(name=role_name, properties=properties)
         )
-        try:
-            return self.call(self.management_api.create_principal_role, request)
-        except PolarisConflictError:
-            if if_exists == "skip":
-                self.log.info("Principal role %r already exists; skipping.", role_name)
-                return self.call(self.management_api.get_principal_role, role_name)
-            raise
+        return self._create_or_get(
+            if_exists,
+            f"Principal role {role_name!r}",
+            lambda: self.call(self.management_api.create_principal_role, request),
+            lambda: self.call(self.management_api.get_principal_role, role_name),
+        )
 
     def delete_principal_role(self, role_name: str, if_missing: IfMissing = "fail") -> bool:
         """Delete a principal role. Returns ``False`` if it was missing and ``if_missing="skip"``."""
-        return self._delete(
-            lambda: self.call(self.management_api.delete_principal_role, role_name), if_missing
-        )
+        return self._skip_missing(if_missing, self.management_api.delete_principal_role, role_name)
 
     def assign_principal_role(self, principal_name: str, role_name: str) -> None:
         """Assign a principal role to a principal. Assigning an already-assigned role is a no-op."""
         request = GrantPrincipalRoleRequest(principal_role=PrincipalRole(name=role_name))
-        self._ignore_conflict(
-            lambda: self.call(self.management_api.assign_principal_role, principal_name, request)
-        )
+        self._ignore_conflict(self.management_api.assign_principal_role, principal_name, request)
 
     def revoke_principal_role(
         self, principal_name: str, role_name: str, if_missing: IfMissing = "fail"
     ) -> bool:
         """Revoke a principal role from a principal."""
-        return self._delete(
-            lambda: self.call(self.management_api.revoke_principal_role, principal_name, role_name),
-            if_missing,
+        return self._skip_missing(
+            if_missing, self.management_api.revoke_principal_role, principal_name, role_name
         )
 
     # ---- Catalog roles ------------------------------------------------------------------------
@@ -896,20 +919,17 @@ class PolarisManagementHook(PolarisHook):
     ) -> CatalogRole:
         """Create a catalog role in a catalog. ``if_exists="skip"`` returns the existing one."""
         request = CreateCatalogRoleRequest(catalog_role=CatalogRole(name=role_name, properties=properties))
-        try:
-            return self.call(self.management_api.create_catalog_role, catalog_name, request)
-        except PolarisConflictError:
-            if if_exists == "skip":
-                self.log.info(
-                    "Catalog role %r in catalog %r already exists; skipping.", role_name, catalog_name
-                )
-                return self.call(self.management_api.get_catalog_role, catalog_name, role_name)
-            raise
+        return self._create_or_get(
+            if_exists,
+            f"Catalog role {role_name!r} in catalog {catalog_name!r}",
+            lambda: self.call(self.management_api.create_catalog_role, catalog_name, request),
+            lambda: self.call(self.management_api.get_catalog_role, catalog_name, role_name),
+        )
 
     def delete_catalog_role(self, catalog_name: str, role_name: str, if_missing: IfMissing = "fail") -> bool:
         """Delete a catalog role. Returns ``False`` if it was missing and ``if_missing="skip"``."""
-        return self._delete(
-            lambda: self.call(self.management_api.delete_catalog_role, catalog_name, role_name), if_missing
+        return self._skip_missing(
+            if_missing, self.management_api.delete_catalog_role, catalog_name, role_name
         )
 
     def assign_catalog_role(
@@ -918,12 +938,10 @@ class PolarisManagementHook(PolarisHook):
         """Assign a catalog role to a principal role. Assigning an already-assigned role is a no-op."""
         request = GrantCatalogRoleRequest(catalog_role=CatalogRole(name=catalog_role_name))
         self._ignore_conflict(
-            lambda: self.call(
-                self.management_api.assign_catalog_role_to_principal_role,
-                principal_role_name,
-                catalog_name,
-                request,
-            )
+            self.management_api.assign_catalog_role_to_principal_role,
+            principal_role_name,
+            catalog_name,
+            request,
         )
 
     def revoke_catalog_role(
@@ -934,21 +952,15 @@ class PolarisManagementHook(PolarisHook):
         if_missing: IfMissing = "fail",
     ) -> bool:
         """Revoke a catalog role from a principal role."""
-        return self._delete(
-            lambda: self.call(
-                self.management_api.revoke_catalog_role_from_principal_role,
-                principal_role_name,
-                catalog_name,
-                catalog_role_name,
-            ),
+        return self._skip_missing(
             if_missing,
+            self.management_api.revoke_catalog_role_from_principal_role,
+            principal_role_name,
+            catalog_name,
+            catalog_role_name,
         )
 
     # ---- Grants -------------------------------------------------------------------------------
-
-    @staticmethod
-    def _grant(grant: GrantResource | dict[str, Any]) -> GrantResource:
-        return grant if isinstance(grant, GrantResource) else _from_dict(GrantResource, grant)
 
     def list_grants(self, catalog_name: str, catalog_role_name: str) -> list[GrantResource]:
         """Return the privileges granted to a catalog role."""
@@ -967,7 +979,7 @@ class PolarisManagementHook(PolarisHook):
             Types: ``catalog``, ``namespace``, ``table`` (adds ``tableName``), ``view``
             (``viewName``), ``policy`` (``policyName``).
         """
-        request = AddGrantRequest(grant=self._grant(grant))
+        request = AddGrantRequest(grant=_model(GrantResource, grant))
         self.call(self.management_api.add_grant_to_catalog_role, catalog_name, catalog_role_name, request)
 
     def revoke_grant(
@@ -979,35 +991,15 @@ class PolarisManagementHook(PolarisHook):
         if_missing: IfMissing = "fail",
     ) -> bool:
         """Revoke a privilege from a catalog role; ``cascade`` also revokes it on sub-resources."""
-        request = RevokeGrantRequest(grant=self._grant(grant))
-        return self._delete(
-            lambda: self.call(
-                self.management_api.revoke_grant_from_catalog_role,
-                catalog_name,
-                catalog_role_name,
-                cascade=cascade,
-                revoke_grant_request=request,
-            ),
+        request = RevokeGrantRequest(grant=_model(GrantResource, grant))
+        return self._skip_missing(
             if_missing,
+            self.management_api.revoke_grant_from_catalog_role,
+            catalog_name,
+            catalog_role_name,
+            cascade=cascade,
+            revoke_grant_request=request,
         )
-
-    # ---- Helpers ------------------------------------------------------------------------------
-
-    def _delete(self, action: Callable[[], Any], if_missing: IfMissing) -> bool:
-        try:
-            action()
-        except PolarisNotFoundError:
-            if if_missing == "skip":
-                self.log.info("Entity not found; nothing to delete or revoke.")
-                return False
-            raise
-        return True
-
-    def _ignore_conflict(self, action: Callable[[], Any]) -> None:
-        try:
-            action()
-        except PolarisConflictError:
-            self.log.info("Already assigned; nothing to do.")
 
 
 class PolarisCatalogHook(PolarisHook):
@@ -1023,45 +1015,37 @@ class PolarisCatalogHook(PolarisHook):
     :param polaris_conn_id: :ref:`Polaris connection id <howto/connection:polaris>`.
     """
 
+    def _scope(self, namespace: str | Sequence[str], catalog: str | None) -> tuple[str, str]:
+        """Return the ``(prefix, namespace)`` path parameters for a namespace in a catalog."""
+        return self.resolve_catalog(catalog), encode_namespace(namespace)
+
     # ---- Namespaces and tables ----------------------------------------------------------------
 
     def list_namespaces(
         self, catalog: str | None = None, parent: str | Sequence[str] | None = None
     ) -> list[list[str]]:
         """Return the namespaces directly under ``parent`` (or the top level)."""
-        prefix = self.resolve_catalog(catalog)
-        encoded_parent = encode_namespace(parent) if parent else None
-
-        def fetch(page_token: str | None) -> tuple[list[list[str]], str | None]:
-            response = self.call(
-                self.iceberg_catalog_api.list_namespaces, prefix, page_token=page_token, parent=encoded_parent
-            )
-            return list(response.namespaces or []), response.next_page_token
-
-        return list(self._iter_pages(fetch))
+        return self._paginate(
+            self.iceberg_catalog_api.list_namespaces,
+            self.resolve_catalog(catalog),
+            items="namespaces",
+            parent=encode_namespace(parent) if parent else None,
+        )
 
     def list_tables(
         self, namespace: str | Sequence[str], catalog: str | None = None
     ) -> list[TableIdentifier]:
         """Return the tables in a namespace (follows pagination)."""
-        prefix, encoded = self.resolve_catalog(catalog), encode_namespace(namespace)
-
-        def fetch(page_token: str | None) -> tuple[list[TableIdentifier], str | None]:
-            response = self.call(self.iceberg_catalog_api.list_tables, prefix, encoded, page_token=page_token)
-            return list(response.identifiers or []), response.next_page_token
-
-        return list(self._iter_pages(fetch))
+        return self._paginate(
+            self.iceberg_catalog_api.list_tables, *self._scope(namespace, catalog), items="identifiers"
+        )
 
     def get_table_location(
         self, namespace: str | Sequence[str], table: str, catalog: str | None = None
     ) -> str | None:
         """Return a table's base location, without vending storage credentials."""
         result = self.call(
-            self.iceberg_catalog_api.load_table,
-            self.resolve_catalog(catalog),
-            encode_namespace(namespace),
-            table,
-            snapshots="refs",
+            self.iceberg_catalog_api.load_table, *self._scope(namespace, catalog), table, snapshots="refs"
         )
         return result.metadata.location if result.metadata else None
 
@@ -1075,27 +1059,18 @@ class PolarisCatalogHook(PolarisHook):
         self, namespace: str | Sequence[str], catalog: str | None = None, policy_type: str | None = None
     ) -> list[PolicyIdentifier]:
         """Return the identifiers of the policies defined in a namespace (follows pagination)."""
-        prefix, encoded = self.resolve_catalog(catalog), encode_namespace(namespace)
-
-        def fetch(page_token: str | None) -> tuple[list[PolicyIdentifier], str | None]:
-            response = self.call(
-                self.policy_api.list_policies, prefix, encoded, page_token=page_token, policy_type=policy_type
-            )
-            return list(response.identifiers or []), response.next_page_token
-
-        return list(self._iter_pages(fetch))
+        return self._paginate(
+            self.policy_api.list_policies,
+            *self._scope(namespace, catalog),
+            items="identifiers",
+            policy_type=policy_type,
+        )
 
     def load_policy(
         self, namespace: str | Sequence[str], policy_name: str, catalog: str | None = None
     ) -> Policy:
         """Return one policy."""
-        response = self.call(
-            self.policy_api.load_policy,
-            self.resolve_catalog(catalog),
-            encode_namespace(namespace),
-            policy_name,
-        )
-        return _policy(response)
+        return _policy(self.call(self.policy_api.load_policy, *self._scope(namespace, catalog), policy_name))
 
     def create_policy(
         self,
@@ -1105,7 +1080,7 @@ class PolarisCatalogHook(PolarisHook):
         content: str | dict[str, Any] | None = None,
         description: str | None = None,
         catalog: str | None = None,
-        if_exists: Literal["fail", "skip", "update"] = "fail",
+        if_exists: IfPolicyExists = "fail",
     ) -> Policy:
         """
         Create a policy in a namespace.
@@ -1116,12 +1091,11 @@ class PolarisCatalogHook(PolarisHook):
         :param if_exists: ``"skip"`` returns the existing policy unchanged; ``"update"`` updates
             its content and description when they differ.
         """
-        prefix, encoded = self.resolve_catalog(catalog), encode_namespace(namespace)
         request = CreatePolicyRequest(
             name=policy_name, type=policy_type, description=description, content=self._content(content)
         )
         try:
-            response = self.call(self.policy_api.create_policy, prefix, encoded, request)
+            response = self.call(self.policy_api.create_policy, *self._scope(namespace, catalog), request)
         except PolarisConflictError:
             if if_exists == "fail":
                 raise
@@ -1154,11 +1128,7 @@ class PolarisCatalogHook(PolarisHook):
             description=description, content=new_content, current_policy_version=current.version
         )
         response = self.call(
-            self.policy_api.update_policy,
-            self.resolve_catalog(catalog),
-            encode_namespace(namespace),
-            policy_name,
-            request,
+            self.policy_api.update_policy, *self._scope(namespace, catalog), policy_name, request
         )
         return _policy(response)
 
@@ -1171,25 +1141,13 @@ class PolarisCatalogHook(PolarisHook):
         if_missing: IfMissing = "fail",
     ) -> bool:
         """Drop a policy; ``detach_all`` detaches it from all targets first."""
-        try:
-            self.call(
-                self.policy_api.drop_policy,
-                self.resolve_catalog(catalog),
-                encode_namespace(namespace),
-                policy_name,
-                detach_all=detach_all,
-            )
-        except PolarisNotFoundError:
-            if if_missing == "skip":
-                return False
-            raise
-        return True
-
-    @staticmethod
-    def _target(target: dict[str, Any] | PolicyAttachmentTarget) -> PolicyAttachmentTarget:
-        if isinstance(target, PolicyAttachmentTarget):
-            return target
-        return PolicyAttachmentTarget(type=target["type"], path=target.get("path"))
+        return self._skip_missing(
+            if_missing,
+            self.policy_api.drop_policy,
+            *self._scope(namespace, catalog),
+            policy_name,
+            detach_all=detach_all,
+        )
 
     def attach_policy(
         self,
@@ -1205,17 +1163,10 @@ class PolarisCatalogHook(PolarisHook):
         :param target: ``{"type": "catalog"}``, ``{"type": "namespace", "path": ["sales"]}`` or
             ``{"type": "table-like", "path": ["sales", "orders"]}``.
         """
-        request = AttachPolicyRequest(target=self._target(target), parameters=parameters)
-        try:
-            self.call(
-                self.policy_api.attach_policy,
-                self.resolve_catalog(catalog),
-                encode_namespace(namespace),
-                policy_name,
-                request,
-            )
-        except PolarisConflictError:
-            self.log.info("Policy %r is already attached to %s.", policy_name, target)
+        request = AttachPolicyRequest(target=_model(PolicyAttachmentTarget, target), parameters=parameters)
+        self._ignore_conflict(
+            self.policy_api.attach_policy, *self._scope(namespace, catalog), policy_name, request
+        )
 
     def detach_policy(
         self,
@@ -1226,20 +1177,10 @@ class PolarisCatalogHook(PolarisHook):
         if_missing: IfMissing = "fail",
     ) -> bool:
         """Detach a policy from a target."""
-        request = DetachPolicyRequest(target=self._target(target))
-        try:
-            self.call(
-                self.policy_api.detach_policy,
-                self.resolve_catalog(catalog),
-                encode_namespace(namespace),
-                policy_name,
-                request,
-            )
-        except PolarisNotFoundError:
-            if if_missing == "skip":
-                return False
-            raise
-        return True
+        request = DetachPolicyRequest(target=_model(PolicyAttachmentTarget, target))
+        return self._skip_missing(
+            if_missing, self.policy_api.detach_policy, *self._scope(namespace, catalog), policy_name, request
+        )
 
     def get_applicable_policies(
         self,
@@ -1257,21 +1198,14 @@ class PolarisCatalogHook(PolarisHook):
         """
         if table and not namespace:
             raise ValueError("table needs a namespace")
-        prefix = self.resolve_catalog(catalog)
-        encoded = encode_namespace(namespace) if namespace else None
-
-        def fetch(page_token: str | None) -> tuple[list[ApplicablePolicy], str | None]:
-            response = self.call(
-                self.policy_api.get_applicable_policies,
-                prefix,
-                page_token=page_token,
-                namespace=encoded,
-                target_name=table,
-                policy_type=policy_type,
-            )
-            return list(response.applicable_policies or []), response.next_page_token
-
-        return list(self._iter_pages(fetch))
+        return self._paginate(
+            self.policy_api.get_applicable_policies,
+            self.resolve_catalog(catalog),
+            items="applicable_policies",
+            namespace=encode_namespace(namespace) if namespace else None,
+            target_name=table,
+            policy_type=policy_type,
+        )
 
     # ---- Notifications ------------------------------------------------------------------------
 
@@ -1288,17 +1222,9 @@ class PolarisCatalogHook(PolarisHook):
         :param notification: e.g. ``{"notification-type": "UPDATE", "payload": {"table-name": ...,
             "timestamp": ..., "table-uuid": ..., "metadata-location": ...}}``.
         """
-        request = (
-            notification
-            if isinstance(notification, NotificationRequest)
-            else NotificationRequest.from_dict(notification)
-        )
+        request = _model(NotificationRequest, notification)
         self.call(
-            self.polaris_catalog_api.send_notification,
-            self.resolve_catalog(catalog),
-            encode_namespace(namespace),
-            table,
-            request,
+            self.polaris_catalog_api.send_notification, *self._scope(namespace, catalog), table, request
         )
 
     # ---- pyiceberg ----------------------------------------------------------------------------
@@ -1321,10 +1247,10 @@ class PolarisCatalogHook(PolarisHook):
         if config.verify is not True:
             props["ssl"] = {"cabundle": config.verify}
 
-        if config.auth_type == AUTH_TOKEN:
+        if config.auth_type == "token":
             props["token"] = config.token
         elif (
-            config.auth_type == AUTH_OIDC
+            config.auth_type == "oidc"
             and config.client_auth_method == "client_secret_basic"
             and not (config.audience or config.resource)
         ):

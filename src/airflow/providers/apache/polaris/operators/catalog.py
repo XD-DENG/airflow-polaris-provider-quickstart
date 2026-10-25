@@ -21,14 +21,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-from airflow.providers.apache.polaris.hooks.polaris import IfExists, IfMissing, PolarisManagementHook
-from airflow.providers.apache.polaris.operators.base import PolarisBaseOperator
+from airflow.providers.apache.polaris.operators.base import PolarisManagementOperator
 
 if TYPE_CHECKING:
+    from airflow.providers.apache.polaris.hooks.polaris import IfExists, IfMissing
     from airflow.providers.common.compat.sdk import Context
 
 
-class PolarisCreateCatalogOperator(PolarisBaseOperator[PolarisManagementHook]):
+class PolarisCreateCatalogOperator(PolarisManagementOperator):
     """
     Create a Polaris catalog.
 
@@ -47,7 +47,6 @@ class PolarisCreateCatalogOperator(PolarisBaseOperator[PolarisManagementHook]):
     :return: The catalog as a dict.
     """
 
-    hook_class = PolarisManagementHook
     template_fields: Sequence[str] = ("catalog", "polaris_conn_id")
     template_fields_renderers = {"catalog": "json"}
 
@@ -60,7 +59,7 @@ class PolarisCreateCatalogOperator(PolarisBaseOperator[PolarisManagementHook]):
         return self.hook.create_catalog(self.catalog, if_exists=self.if_exists).to_dict()
 
 
-class PolarisUpdateCatalogOperator(PolarisBaseOperator[PolarisManagementHook]):
+class PolarisUpdateCatalogOperator(PolarisManagementOperator):
     """
     Update a Polaris catalog's properties and/or storage configuration.
 
@@ -77,7 +76,6 @@ class PolarisUpdateCatalogOperator(PolarisBaseOperator[PolarisManagementHook]):
     :return: The updated catalog as a dict.
     """
 
-    hook_class = PolarisManagementHook
     template_fields: Sequence[str] = ("catalog_name", "properties", "storage_config_info", "polaris_conn_id")
     template_fields_renderers = {"properties": "json", "storage_config_info": "json"}
 
@@ -105,7 +103,7 @@ class PolarisUpdateCatalogOperator(PolarisBaseOperator[PolarisManagementHook]):
         ).to_dict()
 
 
-class PolarisDeleteCatalogOperator(PolarisBaseOperator[PolarisManagementHook]):
+class PolarisDeleteCatalogOperator(PolarisManagementOperator):
     """
     Delete a Polaris catalog. Polaris refuses to delete a catalog that still has contents.
 
@@ -120,7 +118,6 @@ class PolarisDeleteCatalogOperator(PolarisBaseOperator[PolarisManagementHook]):
     :return: ``True`` if the catalog was deleted, ``False`` if it did not exist.
     """
 
-    hook_class = PolarisManagementHook
     template_fields: Sequence[str] = ("catalog_name", "polaris_conn_id")
 
     def __init__(self, *, catalog_name: str, if_missing: IfMissing = "skip", **kwargs: Any) -> None:

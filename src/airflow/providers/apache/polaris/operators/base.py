@@ -20,13 +20,15 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from functools import cached_property, wraps
-from typing import Any, ClassVar, Generic, TypeVar
+from typing import Any
 
 from airflow.providers.apache.polaris.exceptions import PolarisError
-from airflow.providers.apache.polaris.hooks.polaris import PolarisHook
+from airflow.providers.apache.polaris.hooks.polaris import (
+    PolarisCatalogHook,
+    PolarisHook,
+    PolarisManagementHook,
+)
 from airflow.providers.common.compat.sdk import AirflowFailException, BaseOperator
-
-HookT = TypeVar("HookT", bound=PolarisHook)
 
 
 def _fail_without_retry(execute: Callable[..., Any]) -> Callable[..., Any]:
@@ -47,9 +49,9 @@ def _fail_without_retry(execute: Callable[..., Any]) -> Callable[..., Any]:
     return wrapper
 
 
-class PolarisBaseOperator(BaseOperator, Generic[HookT]):
+class PolarisBaseOperator(BaseOperator):
     """
-    Base class for Polaris operators: holds the connection id and builds the hook lazily.
+    Base class for Polaris operators: holds the connection id.
 
     Operators return only JSON-serializable, non-secret values, so their results are safe in XCom.
 
@@ -61,8 +63,6 @@ class PolarisBaseOperator(BaseOperator, Generic[HookT]):
     :param polaris_conn_id: :ref:`Polaris connection id <howto/connection:polaris>`.
     """
 
-    hook_class: ClassVar[type[PolarisHook]] = PolarisHook
-
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
         if "execute" in cls.__dict__:
@@ -72,7 +72,20 @@ class PolarisBaseOperator(BaseOperator, Generic[HookT]):
         super().__init__(**kwargs)
         self.polaris_conn_id = polaris_conn_id
 
+
+class PolarisManagementOperator(PolarisBaseOperator):
+    """Base class for operators that use the Management API."""
+
     @cached_property
-    def hook(self) -> HookT:
-        """The Polaris hook for this operator's connection."""
-        return self.hook_class(polaris_conn_id=self.polaris_conn_id)  # type: ignore[return-value]
+    def hook(self) -> PolarisManagementHook:
+        """The Polaris Management API hook for this operator's connection."""
+        return PolarisManagementHook(polaris_conn_id=self.polaris_conn_id)
+
+
+class PolarisCatalogOperator(PolarisBaseOperator):
+    """Base class for operators that use the Polaris catalog APIs."""
+
+    @cached_property
+    def hook(self) -> PolarisCatalogHook:
+        """The Polaris catalog hook for this operator's connection."""
+        return PolarisCatalogHook(polaris_conn_id=self.polaris_conn_id)
