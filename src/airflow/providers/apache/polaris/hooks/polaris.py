@@ -94,7 +94,11 @@ from airflow.providers.apache.polaris.exceptions import (
     PolarisRequestError,
     is_retryable_status,
 )
-from airflow.providers.common.compat.sdk import BaseHook, mask_secret
+from airflow.providers.common.compat.sdk import (
+    AirflowOptionalProviderFeatureException,
+    BaseHook,
+    mask_secret,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -198,10 +202,24 @@ def _jwt_expiry(token: str) -> float | None:
 
 
 def _model(model_cls: type[_M], value: _M | dict[str, Any]) -> _M:
-    """Return ``value`` as an SDK model, building it from Polaris's JSON shape if it is a dict."""
+    """
+    Return ``value`` as an SDK model, building it from Polaris's JSON shape if it is a dict.
+
+    A value the SDK cannot build the model from raises :class:`PolarisInvalidArgumentError`, so
+    operators fail without retrying instead of retrying a pydantic or ``KeyError``.
+    """
     if isinstance(value, model_cls):
         return value
-    return cast("_M", model_cls.from_dict(value))  # type: ignore[attr-defined]
+    name = model_cls.__name__
+    if not isinstance(value, dict):
+        raise PolarisInvalidArgumentError(
+            f"Expected a {name} or a dict, got {type(value).__name__}.{_template_hint(value)}"
+        )
+    try:
+        return cast("_M", model_cls.from_dict(value))  # type: ignore[attr-defined]
+    except (KeyError, TypeError, ValueError) as e:  # pydantic's ValidationError is a ValueError
+        detail = f"missing key {e}" if isinstance(e, KeyError) else str(e).splitlines()[0]
+        raise PolarisInvalidArgumentError(f"Invalid {name}: {detail}.") from e
 
 
 def _json_equal(new: str | None, current: str | None) -> bool:
@@ -245,6 +263,11 @@ def _string_map(name: str, value: Any) -> dict[str, str]:
     return value
 
 
+def _optional_string_map(value: Any) -> dict[str, str] | None:
+    """Check entity ``properties``, which may be omitted."""
+    return None if value is None else _string_map("properties", value)
+
+
 def _string_list(name: str, value: Any) -> list[str]:
     """Check that ``value`` is a list of strings; a bare string is refused, not split into letters."""
     if isinstance(value, (list, tuple)) and all(isinstance(item, str) for item in value):
@@ -265,25 +288,38 @@ def _property_changes(updates: Any, removals: Any) -> tuple[dict[str, str], list
     return updates, removals
 
 
-class _VerbatimCreateTableRequest(CreateTableRequest):
+class _Verbatim:
     """
-    A ``CreateTableRequest`` whose body is sent exactly as given, bypassing the SDK's models.
+    Mixin for an SDK request model whose body is sent exactly as given, bypassing the SDK's models.
 
-    The SDK's models drop ``spec-id`` and ``order-id`` (read-only in the Iceberg REST OpenAPI
-    spec, but required by Polaris, which answers a bare HTTP 400 without them) and reject valid
-    definitions such as Iceberg v3 field defaults. Polaris validates the definition itself.
+    The generated models drop or reject valid fields: ``spec-id`` and ``order-id`` (read-only in
+    the Iceberg REST OpenAPI spec, but required by Polaris) and Iceberg v3 field defaults in table
+    definitions, and the connection details of federated catalogs (``remoteCatalogName``,
+    authentication parameters). Polaris validates the body itself.
     """
 
     _body: dict[str, Any] = PrivateAttr(default_factory=dict)
 
     @classmethod
-    def of(cls, body: dict[str, Any]) -> _VerbatimCreateTableRequest:
-        request = cls.model_construct()
+    def of(cls, body: dict[str, Any]) -> Any:
+        request = cls.model_construct()  # type: ignore[attr-defined]
         request._body = body
         return request
 
     def to_dict(self) -> dict[str, Any]:
         return self._body
+
+
+class _VerbatimCreateTableRequest(_Verbatim, CreateTableRequest):
+    """A ``CreateTableRequest`` sent as given."""
+
+
+class _VerbatimCreateCatalogRequest(_Verbatim, CreateCatalogRequest):
+    """A ``CreateCatalogRequest`` sent as given."""
+
+
+class _VerbatimUpdateCatalogRequest(_Verbatim, UpdateCatalogRequest):
+    """An ``UpdateCatalogRequest`` sent as given."""
 
 
 def _action(method: Callable[..., Any]) -> str:
@@ -357,7 +393,10 @@ class PolarisConnectionConfig:
         netloc = parts.netloc
         if conn.port and parts.port is None:
             netloc = f"{netloc}:{conn.port}"
-        return urlunsplit((parts.scheme, netloc, parts.path.rstrip("/"), "", ""))
+        path = parts.path.rstrip("/")
+        if conn.schema:  # the path of a URI-form connection, e.g. polaris://id:secret@host/prefix
+            path += "/" + conn.schema.strip("/")
+        return urlunsplit((parts.scheme, netloc, path, "", ""))
 
     @classmethod
     def from_connection(cls, conn: Connection) -> PolarisConnectionConfig:
@@ -783,9 +822,9 @@ class PolarisHook(BaseHook):
         Authentication: the engine gets a short-lived **token**, never the client secret. With
         ``auth_type=internal`` the Spark properties include the token endpoint and scope, so the
         Iceberg Java client keeps the token fresh through Polaris token exchange and long jobs keep
-        working. Trino uses the scope only together with a credential, so a Trino catalog configured
-        with these properties works until the token expires (one hour by default); for a
-        long-lived Trino catalog, configure ``iceberg.rest-catalog.oauth2.credential`` instead. With
+        working. Trino accepts a scope only together with a credential, so the Trino properties
+        carry the token alone and work until it expires (one hour by default); for a long-lived
+        Trino catalog, configure ``iceberg.rest-catalog.oauth2.credential`` instead. With
         ``auth_type=oidc`` the token cannot be refreshed through Polaris, so jobs must finish
         before it expires.
 
@@ -794,16 +833,16 @@ class PolarisHook(BaseHook):
         :param engine: ``"spark"`` or ``"trino"``.
         """
         if engine not in ("spark", "trino"):
-            raise ValueError(f"engine must be 'spark' or 'trino', got {engine!r}")
+            raise PolarisInvalidArgumentError(f"engine must be 'spark' or 'trino', got {engine!r}")
         config = self.config
         props = {
             "uri": config.catalog_url,
             "warehouse": self.resolve_catalog(catalog),
             "token": self.get_token(),
         }
-        if config.auth_type == "internal":
+        if config.auth_type == "internal" and engine == "spark":
             # Iceberg Java refreshes the token by token exchange, asking for this scope; its default
-            # ("catalog") is rejected by Polaris.
+            # ("catalog") is rejected by Polaris. Trino refuses a scope without a credential.
             props["oauth2-server-uri"] = config.token_url or ""
             props["scope"] = config.scope or DEFAULT_SCOPE
         if engine == "spark":
@@ -898,15 +937,21 @@ class PolarisManagementHook(PolarisHook):
         :param catalog: The catalog, e.g. ``{"type": "INTERNAL", "name": "analytics", "properties":
             {"default-base-location": "s3://bucket/analytics"}, "storageConfigInfo": {"storageType":
             "S3", "roleArn": "...", "allowedLocations": ["s3://bucket/"]}}``.
+            A dict is sent as given, so every field Polaris knows reaches it (for example the
+            ``connectionConfigInfo`` of a federated catalog, which the SDK's models would drop).
         :param if_exists: ``"skip"`` returns the existing catalog instead of failing. The existing
             catalog is not compared with or updated to ``catalog``.
         """
-        model = _model(Catalog, catalog)
+        body = catalog.to_dict() if isinstance(catalog, Catalog) else _json_object("catalog", catalog)
+        name = body.get("name")
+        if not isinstance(name, str) or not name:
+            raise PolarisInvalidArgumentError("catalog needs a name.")
+        request = _VerbatimCreateCatalogRequest.of({"catalog": body})
         return self._create_or_get(
             if_exists,
-            f"Catalog {model.name!r}",
-            lambda: self.call(self.management_api.create_catalog, CreateCatalogRequest(catalog=model)),
-            lambda: self.get_catalog(model.name),
+            f"Catalog {name!r}",
+            lambda: self.call(self.management_api.create_catalog, request),
+            lambda: self.get_catalog(name),
         )
 
     def update_catalog(
@@ -933,10 +978,16 @@ class PolarisManagementHook(PolarisHook):
                 {} if replace_properties else (current.properties.to_dict() if current.properties else {})
             )
             merged = {**existing, **properties}
-        storage = _model(StorageConfigInfo, storage_config_info) if storage_config_info else None
-        request = UpdateCatalogRequest(
-            current_entity_version=current.entity_version, properties=merged, storage_config_info=storage
-        )
+        body: dict[str, Any] = {"currentEntityVersion": current.entity_version}
+        if merged is not None:
+            body["properties"] = _string_map("properties", merged)
+        if storage_config_info:
+            body["storageConfigInfo"] = (
+                storage_config_info.to_dict()
+                if isinstance(storage_config_info, StorageConfigInfo)
+                else _json_object("storage_config_info", storage_config_info)
+            )
+        request = _VerbatimUpdateCatalogRequest.of(body)
         return self.call(self.management_api.update_catalog, catalog_name, request)
 
     def delete_catalog(self, catalog_name: str, if_missing: IfMissing = "fail") -> bool:
@@ -975,7 +1026,7 @@ class PolarisManagementHook(PolarisHook):
         :param if_exists: ``"skip"`` returns the existing principal instead of failing.
         """
         request = CreatePrincipalRequest(
-            principal=Principal(name=principal_name, properties=properties),
+            principal=Principal(name=principal_name, properties=_optional_string_map(properties)),
             credential_rotation_required=credential_rotation_required,
         )
 
@@ -1004,7 +1055,7 @@ class PolarisManagementHook(PolarisHook):
     ) -> PrincipalRole:
         """Create a principal role. ``if_exists="skip"`` returns the existing one."""
         request = CreatePrincipalRoleRequest(
-            principal_role=PrincipalRole(name=role_name, properties=properties)
+            principal_role=PrincipalRole(name=role_name, properties=_optional_string_map(properties))
         )
         return self._create_or_get(
             if_exists,
@@ -1044,7 +1095,9 @@ class PolarisManagementHook(PolarisHook):
         if_exists: IfExists = "fail",
     ) -> CatalogRole:
         """Create a catalog role in a catalog. ``if_exists="skip"`` returns the existing one."""
-        request = CreateCatalogRoleRequest(catalog_role=CatalogRole(name=role_name, properties=properties))
+        request = CreateCatalogRoleRequest(
+            catalog_role=CatalogRole(name=role_name, properties=_optional_string_map(properties))
+        )
         return self._create_or_get(
             if_exists,
             f"Catalog role {role_name!r} in catalog {catalog_name!r}",
@@ -1186,13 +1239,28 @@ class PolarisCatalogHook(PolarisHook):
             self.iceberg_catalog_api.list_tables, *self._scope(namespace, catalog), items="identifiers"
         )
 
+    def _exists(self, head: Callable[[], Any], get: Callable[[], Any]) -> bool:
+        """
+        Check existence with a HEAD request, confirming a 404 with ``get``.
+
+        A HEAD response has no body, so a rejected realm (also HTTP 404) would look like a missing
+        entity; the GET raises :class:`PolarisAuthenticationError` for it instead.
+        """
+        try:
+            head()
+        except PolarisNotFoundError:
+            try:
+                get()
+            except PolarisNotFoundError:
+                return False
+        return True
+
     def namespace_exists(self, namespace: str | Sequence[str], catalog: str | None = None) -> bool:
         """Return whether a namespace exists."""
-        try:
-            self.call(self.iceberg_catalog_api.namespace_exists, *self._scope(namespace, catalog))
-        except PolarisNotFoundError:
-            return False
-        return True
+        return self._exists(
+            lambda: self.call(self.iceberg_catalog_api.namespace_exists, *self._scope(namespace, catalog)),
+            lambda: self.get_namespace_properties(namespace, catalog),
+        )
 
     def get_namespace_properties(
         self, namespace: str | Sequence[str], catalog: str | None = None
@@ -1277,11 +1345,10 @@ class PolarisCatalogHook(PolarisHook):
 
     def table_exists(self, namespace: str | Sequence[str], table: str, catalog: str | None = None) -> bool:
         """Return whether a table exists."""
-        try:
-            self.call(self.iceberg_catalog_api.table_exists, *self._scope(namespace, catalog), table)
-        except PolarisNotFoundError:
-            return False
-        return True
+        return self._exists(
+            lambda: self.call(self.iceberg_catalog_api.table_exists, *self._scope(namespace, catalog), table),
+            lambda: self.load_table(namespace, table, catalog),
+        )
 
     def load_table(
         self, namespace: str | Sequence[str], table: str, catalog: str | None = None
@@ -1723,6 +1790,8 @@ class PolarisCatalogHook(PolarisHook):
                 "client_id": config.client_id,
                 "client_secret": config.client_secret,
                 "token_url": config.token_url,
+                # pyiceberg refuses a token response without expires_in unless given a default.
+                "expires_in": FALLBACK_TOKEN_TTL,
             }
             if config.scope:
                 oauth2["scope"] = config.scope
@@ -1762,7 +1831,7 @@ class PolarisCatalogHook(PolarisHook):
         try:
             from pyiceberg.catalog.rest import RestCatalog
         except ImportError as e:
-            raise ImportError(
+            raise AirflowOptionalProviderFeatureException(
                 "get_iceberg_catalog() needs pyiceberg: "
                 "pip install 'apache-airflow-providers-apache-polaris[iceberg]'"
             ) from e

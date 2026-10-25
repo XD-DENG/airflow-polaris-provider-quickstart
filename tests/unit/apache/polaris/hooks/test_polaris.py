@@ -24,6 +24,7 @@ from unittest import mock
 
 import pytest
 import urllib3
+from apache_polaris.sdk.management import Catalog
 
 from airflow.models import Connection
 from airflow.providers.apache.polaris.exceptions import (
@@ -92,6 +93,12 @@ class TestConnectionConfig:
         config = _config(host="gw.example.com/polaris", port=8443, login="id", password="secret")
         assert config.base_url == "https://gw.example.com:8443/polaris"
         assert config.catalog_url == "https://gw.example.com:8443/polaris/api/catalog"
+
+    def test_uri_form_path_becomes_the_path_prefix(self):
+        conn = Connection(conn_id="c", uri="polaris://id:secret@gw.example.com:8443/polaris?realm=PROD")
+        config = PolarisConnectionConfig.from_connection(conn)
+        assert config.catalog_url == "https://gw.example.com:8443/polaris/api/catalog"
+        assert config.management_url == "https://gw.example.com:8443/polaris/api/management/v1"
 
     def test_custom_paths_and_token_url(self):
         config = _config(
@@ -473,7 +480,8 @@ class TestEngineProperties:
         assert "scope" not in props
         assert props["token"] == "tok-1"
 
-    def test_trino(self, fake_polaris, polaris_conn):
+    def test_trino_gets_a_token_without_scope(self, fake_polaris, polaris_conn):
+        # Trino rejects a catalog that sets oauth2.scope together with oauth2.token.
         props = PolarisHook(polaris_conn(realm="PROD")).get_iceberg_rest_properties(
             catalog="c", engine="trino"
         )
@@ -482,13 +490,15 @@ class TestEngineProperties:
             "iceberg.rest-catalog.warehouse": "c",
             "iceberg.rest-catalog.security": "OAUTH2",
             "iceberg.rest-catalog.oauth2.token": "tok-1",
-            "iceberg.rest-catalog.oauth2.server-uri": f"{fake_polaris.url}{TOKEN_PATH}",
-            "iceberg.rest-catalog.oauth2.scope": "PRINCIPAL_ROLE:ALL",
             "iceberg.rest-catalog.http-headers": "Polaris-Realm: PROD",
         }
 
+    def test_trino_without_realm_sends_no_headers(self, polaris_conn):
+        props = PolarisHook(polaris_conn()).get_iceberg_rest_properties(catalog="c", engine="trino")
+        assert "iceberg.rest-catalog.http-headers" not in props
+
     def test_unknown_engine(self, polaris_conn):
-        with pytest.raises(ValueError, match="engine"):
+        with pytest.raises(PolarisInvalidArgumentError, match="engine"):
             PolarisHook(
                 polaris_conn(login=None, password="t", auth_type="token")
             ).get_iceberg_rest_properties(
@@ -516,6 +526,61 @@ class TestManagementHook:
         created = PolarisManagementHook(polaris_conn()).create_catalog(self.CATALOG)
         assert created.name == "c1"
         assert fake_polaris.calls("POST", f"{MGMT}/catalogs")[0].json == {"catalog": self.CATALOG}
+
+    def test_create_federated_catalog_sends_the_connection_config_as_given(self, fake_polaris, polaris_conn):
+        # The SDK's models would drop remoteCatalogName and the OAuth parameters.
+        catalog = {
+            "type": "EXTERNAL",
+            "name": "fed",
+            "properties": {"default-base-location": "s3://lake/fed"},
+            "storageConfigInfo": {"storageType": "S3", "roleArn": "arn:aws:iam::1:role/r"},
+            "connectionConfigInfo": {
+                "connectionType": "ICEBERG_REST",
+                "uri": "https://remote/api/catalog",
+                "remoteCatalogName": "upstream",
+                "authenticationParameters": {
+                    "authenticationType": "OAUTH",
+                    "tokenUri": "https://remote/token",
+                    "clientId": "c",
+                    "clientSecret": "s",
+                    "scopes": ["PRINCIPAL_ROLE:ALL"],
+                },
+            },
+        }
+        fake_polaris.route(
+            "POST", f"{MGMT}/catalogs", lambda r: (201, {**r.json["catalog"], "entityVersion": 1})
+        )
+        assert PolarisManagementHook(polaris_conn()).create_catalog(catalog).name == "fed"
+        assert fake_polaris.calls("POST", f"{MGMT}/catalogs")[0].json == {"catalog": catalog}
+
+    def test_create_catalog_accepts_a_model(self, fake_polaris, polaris_conn):
+        fake_polaris.route(
+            "POST", f"{MGMT}/catalogs", lambda r: (201, {**r.json["catalog"], "entityVersion": 1})
+        )
+        PolarisManagementHook(polaris_conn()).create_catalog(Catalog.from_dict(self.CATALOG))
+        assert fake_polaris.calls("POST", f"{MGMT}/catalogs")[0].json == {"catalog": self.CATALOG}
+
+    @pytest.mark.parametrize(
+        ("catalog", "match"),
+        [
+            ("{'name': 'c1'}", "catalog must be a dict.*render_template_as_native_obj"),
+            ({"type": "INTERNAL"}, "catalog needs a name"),
+        ],
+    )
+    def test_create_catalog_rejects_invalid_definitions(self, fake_polaris, polaris_conn, catalog, match):
+        with pytest.raises(PolarisInvalidArgumentError, match=match):
+            PolarisManagementHook(polaris_conn()).create_catalog(catalog)
+        assert not fake_polaris.calls("POST", f"{MGMT}/catalogs")
+
+    def test_update_catalog_sends_the_storage_config_as_given(self, fake_polaris, polaris_conn):
+        fake_polaris.route("GET", f"{MGMT}/catalogs/c1", (200, {**self.CATALOG, "entityVersion": 4}))
+        fake_polaris.route("PUT", f"{MGMT}/catalogs/c1", (200, {**self.CATALOG, "entityVersion": 5}))
+        storage = {"storageType": "S3", "roleArn": "arn:aws:iam::1:role/r", "stsUnavailable": True}
+        PolarisManagementHook(polaris_conn()).update_catalog("c1", storage_config_info=storage)
+        assert fake_polaris.calls("PUT", f"{MGMT}/catalogs/c1")[0].json == {
+            "currentEntityVersion": 4,
+            "storageConfigInfo": storage,
+        }
 
     def test_create_catalog_if_exists_skip(self, fake_polaris, polaris_conn):
         fake_polaris.route("POST", f"{MGMT}/catalogs", _error(409, "exists", "AlreadyExistsException"))
@@ -645,6 +710,31 @@ class TestManagementHook:
         revoke = fake_polaris.calls("POST", grants)[0]
         assert revoke.json == {"grant": grant}
         assert revoke.query == {"cascade": ["true"]}
+
+    @pytest.mark.parametrize(
+        ("grant", "match"),
+        [
+            ({"type": "catalog", "privilege": "NOT_A_PRIVILEGE"}, "Invalid GrantResource"),
+            ({"privilege": "TABLE_READ_DATA"}, "Invalid GrantResource"),
+            ('{"type": "catalog"}', "Expected a GrantResource or a dict.*render_template_as_native_obj"),
+        ],
+    )
+    def test_invalid_grants_are_invalid_arguments(self, fake_polaris, polaris_conn, grant, match):
+        with pytest.raises(PolarisInvalidArgumentError, match=match) as info:
+            PolarisManagementHook(polaris_conn()).add_grant("c1", "writer", grant)
+        assert info.value.retryable is False
+
+    @pytest.mark.parametrize(
+        "create",
+        [
+            lambda hook: hook.create_principal("etl", properties={"team": 1}),
+            lambda hook: hook.create_principal_role("r", properties={"team": 1}),
+            lambda hook: hook.create_catalog_role("c1", "r", properties={"team": 1}),
+        ],
+    )
+    def test_entity_properties_must_be_strings(self, fake_polaris, polaris_conn, create):
+        with pytest.raises(PolarisInvalidArgumentError, match="properties values must be strings"):
+            create(PolarisManagementHook(polaris_conn()))
 
     def test_revoke_role_if_missing(self, fake_polaris, polaris_conn):
         fake_polaris.route(
@@ -1024,6 +1114,19 @@ class TestNamespaces:
     def test_namespace_exists(self, fake_polaris, polaris_conn, response, exists):
         fake_polaris.route("HEAD", f"{self.NAMESPACES}/sales", response)
         assert PolarisCatalogHook(polaris_conn()).namespace_exists("sales", catalog="c1") is exists
+
+    def test_exists_reports_a_rejected_realm_instead_of_false(self, fake_polaris, polaris_conn):
+        # A HEAD response has no body, so a bad realm's 404 looks like a missing namespace.
+        realm_error = _error(404, "Missing or invalid realm", "MissingOrInvalidRealm")
+        fake_polaris.route("HEAD", f"{self.NAMESPACES}/sales", realm_error)
+        fake_polaris.route("GET", f"{self.NAMESPACES}/sales", realm_error)
+        fake_polaris.route("HEAD", f"{self.NAMESPACES}/sales/tables/orders", realm_error)
+        fake_polaris.route("GET", f"{self.NAMESPACES}/sales/tables/orders", realm_error)
+        hook = PolarisCatalogHook(polaris_conn(auth_type="token", login=None, password="t", realm="NOPE"))
+        with pytest.raises(PolarisAuthenticationError, match="rejected the realm"):
+            hook.namespace_exists("sales", catalog="c1")
+        with pytest.raises(PolarisAuthenticationError, match="rejected the realm"):
+            hook.table_exists("sales", "orders", catalog="c1")
 
     @pytest.mark.parametrize(
         ("kwargs", "match"),
@@ -1455,6 +1558,7 @@ class TestIcebergCatalog:
                 "client_id": "client-id",
                 "client_secret": "s3cr3t",
                 "token_url": "https://idp/token",
+                "expires_in": 300,  # pyiceberg fails on a token response without expires_in otherwise
                 "scope": "s",
             },
         }
