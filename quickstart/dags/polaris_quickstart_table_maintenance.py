@@ -31,7 +31,6 @@ Change a policy in Polaris and re-run: the plan follows without touching the DAG
 
 from __future__ import annotations
 
-import os
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -43,8 +42,6 @@ from airflow.providers.apache.polaris.operators.policy import (
 )
 from airflow.providers.apache.polaris.operators.table import PolarisCreateTableOperator
 from airflow.sdk import dag, task
-
-CATALOG = os.environ.get("POLARIS_QUICKSTART_CATALOG", "quickstart_catalog")
 
 # Every Polaris task authenticates through this Airflow Connection, which holds Polaris's URL,
 # the realm, and the root principal's client ID and secret. See it under Admin -> Connections in

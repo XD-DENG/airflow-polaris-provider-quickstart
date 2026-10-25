@@ -116,7 +116,7 @@ def test_namespace_lifecycle(conn, catalog_name):
     assert hook.namespace_exists(["ops", "child"])
     # One request with both would hit Polaris's 409 "Concurrent modification"; the hook splits it.
     result = hook.update_namespace_properties("ops", updates={"owner": "b"}, removals=["tier", "absent"])
-    assert (result.updated, result.removed, result.missing) == (["owner"], ["tier"], ["absent"])
+    assert result == {"updated": ["owner"], "removed": ["tier"], "missing": ["absent"]}
     properties = hook.get_namespace_properties("ops")
     assert properties["owner"] == "b"
     assert "tier" not in properties

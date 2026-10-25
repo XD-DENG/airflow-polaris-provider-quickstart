@@ -56,9 +56,6 @@ from apache_polaris.sdk.catalog.models.table_update import TableUpdate
 from apache_polaris.sdk.catalog.models.update_namespace_properties_request import (
     UpdateNamespacePropertiesRequest,
 )
-from apache_polaris.sdk.catalog.models.update_namespace_properties_response import (
-    UpdateNamespacePropertiesResponse,
-)
 from apache_polaris.sdk.catalog.models.update_policy_request import UpdatePolicyRequest
 from apache_polaris.sdk.management import (
     AddGrantRequest,
@@ -322,11 +319,6 @@ class _VerbatimUpdateCatalogRequest(_Verbatim, UpdateCatalogRequest):
     """An ``UpdateCatalogRequest`` sent as given."""
 
 
-def _action(method: Callable[..., Any]) -> str:
-    """Readable name of an SDK method for log messages, e.g. ``revoke grant from catalog role``."""
-    return getattr(method, "__name__", "call").replace("_", " ")
-
-
 def _policy(response: LoadPolicyResponse) -> Policy:
     if response.policy is None:
         raise PolarisApiError(200, "Polaris returned a policy response without a policy")
@@ -363,8 +355,6 @@ class PolarisConnectionConfig:
     misconfigured connection fails before anything is sent.
     """
 
-    conn_id: str
-    base_url: str
     auth_type: AuthType
     client_id: str | None
     client_secret: str | None = field(repr=False)
@@ -469,8 +459,6 @@ class PolarisConnectionConfig:
             ) from None
 
         return cls(
-            conn_id=conn_id,
-            base_url=base_url,
             auth_type=cast("AuthType", auth_type),
             client_id=client_id,
             client_secret=client_secret,
@@ -488,11 +476,6 @@ class PolarisConnectionConfig:
             management_url=management_url,
             timeout=timeout,
         )
-
-    @property
-    def realm_headers(self) -> dict[str, str]:
-        """The realm header to send to Polaris, or nothing when no realm is configured."""
-        return {self.realm_header: self.realm} if self.realm else {}
 
 
 class PolarisHook(BaseHook):
@@ -589,9 +572,9 @@ class PolarisHook(BaseHook):
         else:
             data["client_id"], data["client_secret"] = client_id, client_secret
         headers = {"Accept": "application/json"}
-        if config.auth_type == "internal":
+        if config.auth_type == "internal" and config.realm:
             # Polaris tokens are realm-bound; the identity provider never sees Polaris headers.
-            headers.update(config.realm_headers)
+            headers[config.realm_header] = config.realm
 
         try:
             response = requests.post(
@@ -896,7 +879,7 @@ class PolarisHook(BaseHook):
                 e.status == 400 and e.error_type == GRANT_NOT_FOUND_TYPE
             )
             if missing and if_missing == "skip":
-                self.log.info("Nothing to %s: not found.", _action(method))
+                self.log.info("Nothing to %s: not found.", method.__name__.replace("_", " "))
                 return False
             raise
         return True
@@ -906,7 +889,7 @@ class PolarisHook(BaseHook):
         try:
             self.call(method, *args, **kwargs)
         except PolarisConflictError:
-            self.log.info("Nothing to %s: already in place.", _action(method))
+            self.log.info("Nothing to %s: already in place.", method.__name__.replace("_", " "))
 
 
 class PolarisManagementHook(PolarisHook):
@@ -1304,28 +1287,25 @@ class PolarisCatalogHook(PolarisHook):
         updates: dict[str, str] | None = None,
         removals: list[str] | None = None,
         catalog: str | None = None,
-    ) -> UpdateNamespacePropertiesResponse:
+    ) -> dict[str, list[str]]:
         """
-        Set and/or remove namespace properties; returns the keys updated, removed and missing.
+        Set and/or remove namespace properties; return ``{"updated", "removed", "missing"}`` keys.
 
         Removing a key that does not exist is not an error (it is reported as missing). A key
         cannot be both updated and removed.
         """
         updates, removals = _property_changes(updates, removals)
         prefix, encoded = self._scope(namespace, catalog)
-        result = UpdateNamespacePropertiesResponse(updated=[], removed=[], missing=[])
+        result: dict[str, list[str]] = {"updated": [], "removed": [], "missing": []}
         # Polaris (1.8) answers 409 "Concurrent modification" when one request both sets and removes
         # properties, after applying only the updates; separate requests behave correctly.
-        for request in (
-            UpdateNamespacePropertiesRequest(updates=updates) if updates else None,
-            UpdateNamespacePropertiesRequest(removals=removals) if removals else None,
-        ):
-            if request is None:
-                continue
+        requests_ = [UpdateNamespacePropertiesRequest(updates=updates)] if updates else []
+        if removals:
+            requests_.append(UpdateNamespacePropertiesRequest(removals=removals))
+        for request in requests_:
             response = self.call(self.iceberg_catalog_api.update_properties, prefix, encoded, request)
-            result.updated += response.updated or []
-            result.removed += response.removed or []
-            result.missing = (result.missing or []) + (response.missing or [])
+            for key in result:
+                result[key] += getattr(response, key) or []
         return result
 
     def drop_namespace(

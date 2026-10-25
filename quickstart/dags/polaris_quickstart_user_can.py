@@ -29,8 +29,6 @@ and policies. This Dag uses exactly that. For what it does not cover, see the
 
 from __future__ import annotations
 
-import os
-
 from airflow.providers.apache.polaris.operators.namespace import PolarisCreateNamespaceOperator
 from airflow.providers.apache.polaris.operators.policy import (
     PolarisAttachPolicyOperator,
@@ -40,7 +38,6 @@ from airflow.providers.apache.polaris.operators.policy import (
 from airflow.providers.apache.polaris.operators.table import PolarisCreateTableOperator
 from airflow.sdk import dag
 
-CATALOG = os.environ.get("POLARIS_QUICKSTART_CATALOG", "quickstart_catalog")
 NAMESPACE = "marketing"
 
 # Every Polaris task authenticates through this Airflow Connection, which holds the URL, the

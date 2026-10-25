@@ -19,9 +19,6 @@ from __future__ import annotations
 from datetime import datetime
 
 import pytest
-from apache_polaris.sdk.catalog.models.update_namespace_properties_response import (
-    UpdateNamespacePropertiesResponse,
-)
 
 from airflow.providers.apache.polaris.operators.namespace import (
     PolarisCreateNamespaceOperator,
@@ -47,9 +44,11 @@ class TestPolarisCreateNamespaceOperator:
 
 class TestPolarisUpdateNamespacePropertiesOperator:
     def test_execute(self, catalog_hook):
-        catalog_hook.update_namespace_properties.return_value = UpdateNamespacePropertiesResponse(
-            updated=["a"], removed=["b"], missing=["c"]
-        )
+        catalog_hook.update_namespace_properties.return_value = {
+            "updated": ["a"],
+            "removed": ["b"],
+            "missing": ["c"],
+        }
         result = PolarisUpdateNamespacePropertiesOperator(
             task_id="t", namespace=["sales"], updates={"a": "1"}, removals=["b", "c"]
         ).execute({})

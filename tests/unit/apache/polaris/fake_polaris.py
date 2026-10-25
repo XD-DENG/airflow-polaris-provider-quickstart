@@ -54,7 +54,7 @@ class Request:
         return {k: v[0] for k, v in parse_qs(self.body.decode()).items()}
 
 
-Responder = Callable[[Request], "tuple[int, Any] | tuple[int, Any, dict[str, str]]"]
+Responder = Callable[[Request], "tuple[int, Any]"]
 
 
 @dataclass
@@ -79,12 +79,11 @@ class FakePolaris:
         self.issued_tokens += 1
         return 200, {"access_token": f"tok-{self.issued_tokens}", "token_type": "bearer", "expires_in": 3600}
 
-    def dispatch(self, request: Request) -> tuple[int, Any, dict[str, str]]:
+    def dispatch(self, request: Request) -> tuple[int, Any]:
         self.requests.append(request)
         for method, pattern, handler in self.routes:
             if method == request.method and pattern.match(request.path):
-                result = handler(request)
-                return (*result, {}) if len(result) == 2 else result  # type: ignore[return-value]
+                return handler(request)
         return (
             404,
             {
@@ -94,7 +93,6 @@ class FakePolaris:
                     "code": 404,
                 }
             },
-            {},
         )
 
 
@@ -115,7 +113,7 @@ def serve() -> Iterator[FakePolaris]:
                 headers={k.lower(): v for k, v in self.headers.items()},
                 body=self.rfile.read(length) if length else b"",
             )
-            status, body, headers = fake.dispatch(request)
+            status, body = fake.dispatch(request)
             payload = (
                 b""
                 if body is None or self.command == "HEAD"
@@ -124,8 +122,6 @@ def serve() -> Iterator[FakePolaris]:
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
-            for key, value in headers.items():
-                self.send_header(key, value)
             self.end_headers()
             self.wfile.write(payload)
 

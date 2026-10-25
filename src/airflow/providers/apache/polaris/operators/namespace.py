@@ -121,14 +121,9 @@ class PolarisUpdateNamespacePropertiesOperator(PolarisCatalogBaseOperator):
         self.catalog = catalog
 
     def execute(self, context: Context) -> dict[str, Any]:
-        response = self.hook.update_namespace_properties(
+        return self.hook.update_namespace_properties(
             self.namespace, updates=self.updates, removals=self.removals, catalog=self.catalog
         )
-        return {
-            "updated": list(response.updated or []),
-            "removed": list(response.removed or []),
-            "missing": list(response.missing or []),
-        }
 
 
 class PolarisDropNamespaceOperator(PolarisCatalogBaseOperator):

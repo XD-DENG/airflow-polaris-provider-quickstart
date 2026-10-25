@@ -34,8 +34,6 @@ what each step returned.
 
 from __future__ import annotations
 
-import os
-
 from airflow.providers.apache.polaris.hooks.polaris import PolarisCatalogHook
 from airflow.providers.apache.polaris.operators.namespace import (
     PolarisCreateNamespaceOperator,
@@ -50,8 +48,6 @@ from airflow.providers.apache.polaris.operators.table import (
     PolarisUpdateTablePropertiesOperator,
 )
 from airflow.sdk import dag, task
-
-CATALOG = os.environ.get("POLARIS_QUICKSTART_CATALOG", "quickstart_catalog")
 
 # Every Polaris task authenticates through this Airflow Connection, which holds Polaris's URL,
 # the realm, and the root principal's client ID and secret. See it under Admin -> Connections in

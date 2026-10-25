@@ -79,7 +79,6 @@ class TestConnectionConfig:
     def test_internal_defaults(self):
         config = _config(host="https://polaris.example.com/", login="id", password="secret")
         assert config.auth_type == "internal"
-        assert config.base_url == "https://polaris.example.com"
         assert config.catalog_url == "https://polaris.example.com/api/catalog"
         assert config.management_url == "https://polaris.example.com/api/management/v1"
         assert config.token_url == "https://polaris.example.com/api/catalog/v1/oauth/tokens"
@@ -91,7 +90,6 @@ class TestConnectionConfig:
 
     def test_host_without_scheme_gets_https_and_port_and_path_prefix(self):
         config = _config(host="gw.example.com/polaris", port=8443, login="id", password="secret")
-        assert config.base_url == "https://gw.example.com:8443/polaris"
         assert config.catalog_url == "https://gw.example.com:8443/polaris/api/catalog"
 
     def test_uri_form_path_becomes_the_path_prefix(self):
@@ -1072,7 +1070,7 @@ class TestNamespaces:
         result = PolarisCatalogHook(polaris_conn()).update_namespace_properties(
             "sales", updates={"a": "1"}, removals=["b", "nope"], catalog="c1"
         )
-        assert (result.updated, result.removed, result.missing) == (["a"], ["b"], ["nope"])
+        assert result == {"updated": ["a"], "removed": ["b"], "missing": ["nope"]}
         bodies = [r.json for r in fake_polaris.calls("POST", f"{self.NAMESPACES}/sales/properties")]
         assert bodies == [{"updates": {"a": "1"}}, {"removals": ["b", "nope"]}]
 
