@@ -37,26 +37,41 @@ services:
       context: ..
       dockerfile: quickstart/Dockerfile
     image: airflow-polaris-quickstart:3.3.2
-    # Before starting Airflow, create the Airflow Connection `polaris_quickstart` that the demo
-    # DAGs use, in Airflow's database, so it is listed under Admin -> Connections. It holds the
-    # quickstart's root principal, realm and catalog (same variables and defaults as
-    # docker-compose.yml). `${VAR:-default}` is Docker Compose syntax: the value of the environment
-    # variable VAR if it is set, otherwise `default`. Polaris is reached on the compose network,
-    # not localhost. The connection is only created if missing, so edits made in the UI survive a
-    # restart. The database lives in the container, so recreating the container (e.g. after
-    # changing these variables) starts fresh.
+    # Before starting Airflow, create the two Airflow Connections the demo DAGs use, in Airflow's
+    # database, so they are listed under Admin -> Connections:
+    #   - `polaris_quickstart`: the quickstart's root principal, realm and catalog (same variables
+    #     and defaults as docker-compose.yml).
+    #   - `polaris_quickstart_user`: the quickstart's `quickstart_user` principal. Its random secret
+    #     is only printed in the polaris-setup log, so start.sh reads it from there and passes it
+    #     in as QUICKSTART_USER_CLIENT_ID / QUICKSTART_USER_CLIENT_SECRET. Without them (a plain
+    #     `docker compose up`), this connection is not created.
+    # `${VAR:-default}` is Docker Compose syntax: the value of the environment variable VAR if it
+    # is set, otherwise `default`. Polaris is reached on the compose network, not localhost.
+    # Connections are only created if missing, so edits made in the UI survive a restart. The
+    # database lives in the container, so recreating the container (e.g. after these values
+    # change) starts fresh.
     command:
       - bash
       - -c
-      - >-
-        airflow db migrate &&
-        (airflow connections get polaris_quickstart > /dev/null 2>&1 ||
-        airflow connections add polaris_quickstart
-        --conn-type polaris
-        --conn-host http://polaris:8181
-        --conn-login '${ROOT_CLIENT_ID:-root}'
-        --conn-password '${ROOT_CLIENT_SECRET:-s3cr3t}'
-        --conn-extra '{"realm": "${POLARIS_REALM:-POLARIS}", "default_catalog": "${CATALOG_NAME:-quickstart_catalog}"}') &&
+      - |
+        set -e
+        airflow db migrate
+        if ! airflow connections get polaris_quickstart > /dev/null 2>&1; then
+          airflow connections add polaris_quickstart \
+            --conn-type polaris \
+            --conn-host http://polaris:8181 \
+            --conn-login '${ROOT_CLIENT_ID:-root}' \
+            --conn-password '${ROOT_CLIENT_SECRET:-s3cr3t}' \
+            --conn-extra '{"realm": "${POLARIS_REALM:-POLARIS}", "default_catalog": "${CATALOG_NAME:-quickstart_catalog}"}'
+        fi
+        if [ -n '${QUICKSTART_USER_CLIENT_ID:-}' ] && ! airflow connections get polaris_quickstart_user > /dev/null 2>&1; then
+          airflow connections add polaris_quickstart_user \
+            --conn-type polaris \
+            --conn-host http://polaris:8181 \
+            --conn-login '${QUICKSTART_USER_CLIENT_ID:-}' \
+            --conn-password '${QUICKSTART_USER_CLIENT_SECRET:-}' \
+            --conn-extra '{"realm": "${POLARIS_REALM:-POLARIS}", "default_catalog": "${CATALOG_NAME:-quickstart_catalog}"}'
+        fi
         exec airflow standalone
     ports:
       # Airflow UI and API

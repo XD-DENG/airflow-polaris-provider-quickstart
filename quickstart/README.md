@@ -2,12 +2,14 @@
 
 Runs the [Apache Polaris quickstart](https://polaris.apache.org/) (Polaris + RustFS for S3
 storage, with a catalog, principal and roles created for you) plus an Airflow 3.3.2 instance that
-has this provider installed and a ready-to-use `polaris_quickstart` connection.
+has this provider installed and two ready-to-use connections: `polaris_quickstart` (the `root`
+principal) and `polaris_quickstart_user` (the quickstart's `quickstart_user` principal).
 
 | File | What it is |
 |---|---|
 | `docker-compose.yml` | **Verbatim copy** of upstream's `site/content/guides/quickstart/docker-compose.yml` (apache/polaris `main`, last changed in `a324e7776`). Do not edit; re-copy to update. |
 | `docker-compose.airflow.yml` | Overlay: adds the `airflow` service, and makes upstream's `bucket-setup` step tolerate an existing bucket so `up` can be re-run. |
+| `start.sh` | Starts everything: Polaris first, then reads `quickstart_user`'s credentials from the setup log and starts Airflow with them. |
 | `Dockerfile` | `apache/airflow:3.3.2` + this provider (built from the repository) + `apache-polaris` 1.8.0 + `pyiceberg`, installed against Airflow's 3.3.2 constraints. |
 | `dags/` | Demo DAGs, mounted into Airflow. |
 
@@ -16,11 +18,18 @@ has this provider installed and a ready-to-use `polaris_quickstart` connection.
 From this directory:
 
 ```bash
-docker compose -p polaris-quickstart -f docker-compose.yml -f docker-compose.airflow.yml up -d --build --wait
+./start.sh
 ```
+
+It runs `docker compose -p polaris-quickstart -f docker-compose.yml -f docker-compose.airflow.yml`
+twice: first `up` for the Polaris services, then, once it has read `quickstart_user`'s
+credentials from the setup log, `up --build` for Airflow. Run it again at any time, for example
+after changing the provider's code.
 
 The project name `polaris-quickstart` matches upstream's command, so if you already started the
 upstream quickstart, this adds Airflow to the running stack instead of starting a second one.
+
+A plain `docker compose ... up` also works, but without the `polaris_quickstart_user` connection.
 
 | Service | URL |
 |---|---|
@@ -49,9 +58,17 @@ recreating the container resets it, and the connection is created again.
 The variables upstream's file uses (`ROOT_CLIENT_ID`, `ROOT_CLIENT_SECRET`, `POLARIS_REALM`,
 `CATALOG_NAME`) also flow into the Airflow connection, so overriding them keeps both in sync.
 
+**The `polaris_quickstart_user` connection.** Same settings, but it logs in as
+`quickstart_user`, the non-admin principal upstream's setup creates. Upstream gives it a random
+secret that is printed once, in the `polaris-setup` service's log, and that Polaris never returns
+again. `start.sh` reads the client ID and secret from that log and passes them to the Airflow
+service, which creates the connection the same way as `polaris_quickstart`. The quickstart's
+Polaris keeps its data in memory, so recreating the Polaris container creates a new
+`quickstart_user` secret; `start.sh` picks it up the next time it runs.
+
 ## Demo DAGs
 
-Both are idempotent: run them as often as you like.
+All are idempotent: run them as often as you like.
 
 **`polaris_quickstart_access`**: gives an `analyst` principal read-only access to the catalog
 through Polaris's two-level RBAC: principal `analyst` → principal role `analyst_role` → catalog
@@ -78,6 +95,24 @@ provider never returns client secrets.)
 
    Change a policy in Polaris and re-run: the plan follows. Nothing is executed, because the
    quickstart has no Spark.
+
+**`polaris_quickstart_user_can`** and **`polaris_quickstart_user_cannot`**: the same Polaris
+seen through a non-admin principal, `quickstart_user`, which upstream's setup gives
+`CATALOG_MANAGE_CONTENT` on `quickstart_catalog` (principal `quickstart_user` → principal role
+`quickstart_user_role` → catalog role `quickstart_catalog_role`). Every task uses the
+`polaris_quickstart_user` connection.
+
+- **`polaris_quickstart_user_can`** (every task succeeds): creates namespace `marketing` and table
+  `marketing.campaigns`, creates the `keep-14-days` snapshot-expiry policy, attaches it to the
+  namespace, and resolves the policies in effect per table. Managing the catalog's *content* is
+  exactly what `CATALOG_MANAGE_CONTENT` allows.
+- **`polaris_quickstart_user_cannot`** (every task **fails, as intended**): tries to create a
+  catalog, a principal, a principal role and a catalog role, and to grant its own catalog role
+  `CATALOG_MANAGE_ACCESS`. The first three need the `service_admin` role; the last two need
+  `CATALOG_MANAGE_ACCESS`. Polaris refuses each with HTTP 403, and the task log shows Polaris's
+  message naming the principal, its roles and the refused operation. The DAG sets `retries=2`,
+  but each task fails at once: retrying cannot fix a missing privilege, so the operators skip
+  retries for it.
 
 ## Notes
 
