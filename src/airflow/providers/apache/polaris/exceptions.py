@@ -30,6 +30,11 @@ def is_retryable_status(status: int) -> bool:
     return status in (408, 409, 429) or (status >= 500 and status != 501)
 
 
+#: Error types that mean a request conflicts with existing state, which a retry does not change.
+#: Other 409s (a concurrent commit, a stale policy version) may succeed when retried.
+PERMANENT_CONFLICT_TYPES = frozenset({"AlreadyExistsException", "PolicyMappingAlreadyExistsException"})
+
+
 class PolarisError(Exception):
     """
     Base class for errors raised by the Apache Polaris provider.
@@ -48,6 +53,16 @@ class PolarisConnectionError(PolarisError):
     """A ``polaris`` connection is misconfigured; detected locally before any network call."""
 
     retryable = False
+
+
+class PolarisInvalidArgumentError(PolarisError, ValueError):
+    """An argument is invalid, e.g. a malformed namespace or policy content that is not JSON."""
+
+    retryable = False
+
+
+class PolarisRequestError(PolarisError):
+    """A request to Polaris did not complete (connection refused, timeout, broken connection)."""
 
 
 class PolarisAuthenticationError(PolarisError):
@@ -78,7 +93,7 @@ class PolarisApiError(PolarisError):
         self.status = status
         self.message = message
         self.error_type = error_type
-        self.retryable = is_retryable_status(status)
+        self.retryable = is_retryable_status(status) and error_type not in PERMANENT_CONFLICT_TYPES
 
 
 class PolarisForbiddenError(PolarisApiError):
@@ -90,4 +105,8 @@ class PolarisNotFoundError(PolarisApiError):
 
 
 class PolarisConflictError(PolarisApiError):
-    """HTTP 409: the entity already exists, or a concurrent update changed it first."""
+    """
+    HTTP 409: the entity already exists, or a concurrent update changed it first.
+
+    Only the second kind is retryable (see :data:`PERMANENT_CONFLICT_TYPES`).
+    """

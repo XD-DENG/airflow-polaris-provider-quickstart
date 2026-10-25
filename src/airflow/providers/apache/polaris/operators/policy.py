@@ -30,6 +30,7 @@ import json
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
+from airflow.providers.apache.polaris.exceptions import PolarisInvalidArgumentError
 from airflow.providers.apache.polaris.hooks.polaris import IfMissing, IfPolicyExists, namespace_parts
 from airflow.providers.apache.polaris.operators.base import PolarisCatalogOperator
 
@@ -178,7 +179,10 @@ class PolarisDropPolicyOperator(PolarisCatalogOperator):
 
 class PolarisAttachPolicyOperator(PolarisCatalogOperator):
     """
-    Attach a policy to a catalog, namespace or table. Re-attaching is a no-op.
+    Attach a policy to a catalog, namespace or table. Re-attaching the same policy is a no-op.
+
+    A target holds at most one inheritable policy of each type. If a different policy of the same
+    type is already attached, the task fails without retrying; detach the other policy first.
 
     .. seealso::
         For more information, take a look at the guide:
@@ -291,7 +295,7 @@ class PolarisGetApplicablePoliciesOperator(PolarisCatalogOperator):
     :param namespace: Namespace to resolve for (``"a.b"`` or ``["a", "b"]``). Required with
         ``per_table`` or ``table``; omit both for the catalog itself.
     :param table: A single table in ``namespace``. Not allowed with ``per_table``.
-    :param policy_types: Only return policies of these types.
+    :param policy_types: Only return policies of these types (a list, or one type as a string).
     :param per_table: Resolve policies for every table in ``namespace``.
     :param enabled_only: Drop policies whose content has ``"enable": false`` (default true).
     :param polaris_conn_id: :ref:`Polaris connection id <howto/connection:polaris>`.
@@ -305,12 +309,16 @@ class PolarisGetApplicablePoliciesOperator(PolarisCatalogOperator):
         catalog: str | None = None,
         namespace: str | list[str] | None = None,
         table: str | None = None,
-        policy_types: list[str] | None = None,
+        policy_types: list[str] | str | None = None,
         per_table: bool = False,
         enabled_only: bool = True,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
+        if per_table and table:
+            raise ValueError("Pass either table or per_table=True, not both.")
+        if (per_table or table) and not namespace:
+            raise ValueError("namespace is required with table or per_table=True.")
         self.catalog = catalog
         self.namespace = namespace
         self.table = table
@@ -318,8 +326,19 @@ class PolarisGetApplicablePoliciesOperator(PolarisCatalogOperator):
         self.per_table = per_table
         self.enabled_only = enabled_only
 
+    def _policy_types(self) -> list[str]:
+        types = self.policy_types or []
+        if isinstance(types, str):  # one type, or a Jinja template rendered to text
+            if types.lstrip().startswith("["):
+                raise PolarisInvalidArgumentError(
+                    f"policy_types must be a list, got the string {types[:200]!r}. If it comes from a "
+                    "template, set render_template_as_native_obj=True on the DAG."
+                )
+            return [types]
+        return list(types)
+
     def _resolve(self, catalog: str, table: str | None) -> list[dict[str, Any]]:
-        types = list(self.policy_types or [])
+        types = self._policy_types()
         policies = self.hook.get_applicable_policies(
             catalog=catalog,
             namespace=self.namespace,
@@ -340,15 +359,10 @@ class PolarisGetApplicablePoliciesOperator(PolarisCatalogOperator):
 
     def execute(self, context: Context) -> list[dict[str, Any]]:
         catalog = self.hook.resolve_catalog(self.catalog)
-        if self.per_table and self.table:
-            raise ValueError("Pass either table or per_table=True, not both.")
-        if (self.per_table or self.table) and not self.namespace:
-            raise ValueError("namespace is required with table or per_table=True.")
-
         if not self.per_table:
             return self._resolve(catalog, self.table)
 
-        namespace = namespace_parts(self.namespace)  # type: ignore[arg-type]  # checked above
+        namespace = namespace_parts(self.namespace)  # type: ignore[arg-type]  # checked in __init__
         items: list[dict[str, Any]] = []
         tables = self.hook.list_tables(namespace, catalog=catalog)
         for identifier in tables:

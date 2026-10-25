@@ -55,10 +55,10 @@ class PolarisBaseOperator(BaseOperator):
 
     Operators return only JSON-serializable, non-secret values, so their results are safe in XCom.
 
-    Errors a retry cannot fix (a misconfigured connection, rejected credentials, missing privileges,
-    a bad request or a missing entity) fail the task immediately, without using its retries.
-    Transient errors (network failures, server errors, conflicts) are raised as usual, so the
-    task's retries apply.
+    Errors a retry cannot fix (a misconfigured connection, invalid arguments, rejected credentials,
+    missing privileges, a bad request, a missing or already existing entity) fail the task
+    immediately, without using its retries. Transient errors (network failures, server errors,
+    rate limiting, concurrent updates) are raised as usual, so the task's retries apply.
 
     :param polaris_conn_id: :ref:`Polaris connection id <howto/connection:polaris>`.
     """

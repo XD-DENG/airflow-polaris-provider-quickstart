@@ -23,6 +23,7 @@ from typing import ClassVar
 from unittest import mock
 
 import pytest
+import urllib3
 
 from airflow.models import Connection
 from airflow.providers.apache.polaris.exceptions import (
@@ -32,7 +33,9 @@ from airflow.providers.apache.polaris.exceptions import (
     PolarisConnectionError,
     PolarisError,
     PolarisForbiddenError,
+    PolarisInvalidArgumentError,
     PolarisNotFoundError,
+    PolarisRequestError,
 )
 from airflow.providers.apache.polaris.hooks.polaris import (
     DEFAULT_SCOPE,
@@ -208,6 +211,13 @@ class TestTokens:
         remaining = hook._token_expires_at - time.monotonic()
         assert 900 < remaining <= 940
 
+    def test_expiry_from_jwt_when_expires_in_is_not_a_number(self, fake_polaris, polaris_conn):
+        token = _jwt({"exp": time.time() + 1000})
+        fake_polaris.route("POST", TOKEN_PATH, (200, {"access_token": token, "expires_in": "soon"}))
+        hook = PolarisHook(polaris_conn())
+        hook.get_token()
+        assert 900 < hook._token_expires_at - time.monotonic() <= 940
+
     def test_fallback_ttl_for_opaque_token(self, fake_polaris, polaris_conn):
         fake_polaris.route("POST", TOKEN_PATH, (200, {"access_token": "opaque"}))
         hook = PolarisHook(polaris_conn())
@@ -265,6 +275,12 @@ class TestTokens:
         ) as info:
             hook.get_token()
         assert info.value.retryable  # the endpoint may come back
+
+    def test_invalid_token_url_is_not_retryable(self, polaris_conn):
+        hook = PolarisHook(polaris_conn(oauth2_server_uri="http://"))
+        with pytest.raises(PolarisAuthenticationError, match="Token request to http:// failed") as info:
+            hook.get_token()
+        assert info.value.retryable is False
 
     @pytest.mark.parametrize(
         ("response", "retryable"),
@@ -375,6 +391,7 @@ class TestCall:
             (_error(403, "not authorized", "ForbiddenException"), False),
             (_error(404, "Catalog not found", "NotFoundException"), False),
             (_error(409, "changed", "CommitFailedException"), True),
+            (_error(409, "exists", "AlreadyExistsException"), False),
             (_error(500, "boom", "ServiceFailureException"), True),
             (_error(503, "busy", "ServiceUnavailableException"), True),
         ],
@@ -384,6 +401,14 @@ class TestCall:
         with pytest.raises(PolarisError) as info:
             PolarisManagementHook(polaris_conn()).get_catalog("c1")
         assert info.value.retryable is retryable
+
+    def test_network_errors_are_translated_and_retryable(self, polaris_conn):
+        def unreachable(**kwargs):
+            raise urllib3.exceptions.ProtocolError("Connection aborted.")
+
+        with pytest.raises(PolarisRequestError, match="Connection aborted") as info:
+            PolarisHook(polaris_conn()).call(unreachable)
+        assert info.value.retryable
 
     def test_connection_errors_are_not_retryable(self):
         assert PolarisConnectionError("bad host").retryable is False
@@ -434,15 +459,21 @@ class TestEngineProperties:
             "warehouse": "analytics",
             "token": "tok-1",
             "oauth2-server-uri": f"{fake_polaris.url}{TOKEN_PATH}",
+            "scope": "PRINCIPAL_ROLE:ALL",  # used for token exchange; Iceberg Java's default is rejected
             "header.Polaris-Realm": "PROD",
         }
         assert "s3cr3t" not in json.dumps(props)
+
+    def test_spark_internal_uses_connection_scope(self, polaris_conn):
+        props = PolarisHook(polaris_conn(scope="PRINCIPAL_ROLE:etl")).get_iceberg_rest_properties(catalog="c")
+        assert props["scope"] == "PRINCIPAL_ROLE:etl"
 
     def test_spark_oidc_has_no_polaris_token_endpoint(self, fake_polaris, polaris_conn):
         fake_polaris.route("POST", "/idp", fake_polaris.token_responder)
         hook = PolarisHook(polaris_conn(auth_type="oidc", oauth2_server_uri=f"{fake_polaris.url}/idp"))
         props = hook.get_iceberg_rest_properties(catalog="c")
         assert "oauth2-server-uri" not in props
+        assert "scope" not in props
         assert props["token"] == "tok-1"
 
     def test_trino(self, fake_polaris, polaris_conn):
@@ -455,6 +486,7 @@ class TestEngineProperties:
             "iceberg.rest-catalog.security": "OAUTH2",
             "iceberg.rest-catalog.oauth2.token": "tok-1",
             "iceberg.rest-catalog.oauth2.server-uri": f"{fake_polaris.url}{TOKEN_PATH}",
+            "iceberg.rest-catalog.oauth2.scope": "PRINCIPAL_ROLE:ALL",
             "iceberg.rest-catalog.http-headers": "Polaris-Realm: PROD",
         }
 
@@ -626,12 +658,54 @@ class TestManagementHook:
             is False
         )
 
+    GRANT_NOT_FOUND = _error(400, "Operation failed: GRANT_NOT_FOUND", "GRANT_NOT_FOUND")
+    REVOKES: ClassVar[list] = [
+        pytest.param(
+            "DELETE",
+            f"{MGMT}/principals/etl/principal-roles/r",
+            "revoke_principal_role",
+            ("etl", "r"),
+            id="principal-role",
+        ),
+        pytest.param(
+            "DELETE",
+            f"{MGMT}/principal-roles/pr/catalog-roles/c1/cr",
+            "revoke_catalog_role",
+            ("pr", "c1", "cr"),
+            id="catalog-role",
+        ),
+        pytest.param(
+            "POST",
+            f"{MGMT}/catalogs/c1/catalog-roles/cr/grants",
+            "revoke_grant",
+            ("c1", "cr", {"type": "catalog", "privilege": "TABLE_READ_DATA"}),
+            id="grant",
+        ),
+    ]
+
+    @pytest.mark.parametrize(("method", "path", "revoke", "args"), REVOKES)
+    def test_revoking_what_is_not_granted(self, fake_polaris, polaris_conn, method, path, revoke, args):
+        # Polaris answers HTTP 400 GRANT_NOT_FOUND, not 404, for an absent assignment or grant.
+        fake_polaris.route(method, path, self.GRANT_NOT_FOUND)
+        hook = PolarisManagementHook(polaris_conn())
+        assert getattr(hook, revoke)(*args, if_missing="skip") is False
+        with pytest.raises(PolarisApiError, match="GRANT_NOT_FOUND") as info:
+            getattr(hook, revoke)(*args)
+        assert not info.value.retryable
+
+    def test_other_bad_requests_are_not_treated_as_missing(self, fake_polaris, polaris_conn):
+        fake_polaris.route(
+            "DELETE", f"{MGMT}/principals/etl/principal-roles/r", _error(400, "bad", "BadRequestException")
+        )
+        with pytest.raises(PolarisApiError, match="bad"):
+            PolarisManagementHook(polaris_conn()).revoke_principal_role("etl", "r", if_missing="skip")
+
 
 class TestCatalogHook:
     def test_encode_namespace(self):
         assert encode_namespace("a.b") == "a\x1fb"
         assert encode_namespace(["a.b", "c"]) == "a.b\x1fc"
-        with pytest.raises(ValueError, match="Invalid namespace"):
+        with pytest.raises(PolarisInvalidArgumentError, match="Invalid namespace"):
             encode_namespace("a..b")
 
     def test_list_tables_follows_pages_and_encodes_namespace(self, fake_polaris, polaris_conn):
@@ -736,9 +810,49 @@ class TestCatalogHook:
         fake_polaris.route("POST", self.POLICIES, _error(409, "exists", "AlreadyExistsException"))
         fake_polaris.route("GET", f"{self.POLICIES}/expiry", (200, {"policy": self.POLICY}))
         hook = PolarisCatalogHook(polaris_conn())
-        assert hook.create_policy("sales", "expiry", "t", catalog="c1", if_exists="skip").name == "expiry"
-        with pytest.raises(PolarisConflictError):
-            hook.create_policy("sales", "expiry", "t", catalog="c1")
+        expiry = "system.snapshot-expiry"
+        assert hook.create_policy("sales", "expiry", expiry, catalog="c1", if_exists="skip").name == "expiry"
+        with pytest.raises(PolarisConflictError) as info:
+            hook.create_policy("sales", "expiry", expiry, catalog="c1")
+        assert info.value.retryable is False  # already exists: a retry cannot help
+
+    @pytest.mark.parametrize("if_exists", ["skip", "update"])
+    def test_create_policy_existing_with_other_type_fails(self, fake_polaris, polaris_conn, if_exists):
+        fake_polaris.route("POST", self.POLICIES, _error(409, "exists", "AlreadyExistsException"))
+        fake_polaris.route("GET", f"{self.POLICIES}/expiry", (200, {"policy": self.POLICY}))
+        with pytest.raises(
+            PolarisInvalidArgumentError, match="already exists with type 'system.snapshot-expiry'"
+        ):
+            PolarisCatalogHook(polaris_conn()).create_policy(
+                "sales", "expiry", "system.data-compaction", catalog="c1", if_exists=if_exists
+            )
+        assert not fake_polaris.calls("PUT", f"{self.POLICIES}/expiry")
+
+    def test_update_policy_keeps_description_when_only_content_changes(self, fake_polaris, polaris_conn):
+        old = {**self.POLICY, "content": json.dumps({"enable": False}), "description": "keep me"}
+        fake_polaris.route("GET", f"{self.POLICIES}/expiry", (200, {"policy": old}))
+        fake_polaris.route("PUT", f"{self.POLICIES}/expiry", (200, {"policy": old}))
+        PolarisCatalogHook(polaris_conn()).update_policy("sales", "expiry", {"enable": True}, catalog="c1")
+        put = fake_polaris.calls("PUT", f"{self.POLICIES}/expiry")[0].json
+        assert put["description"] == "keep me"  # Polaris would clear a description sent as null
+        assert json.loads(put["content"]) == {"enable": True}
+
+    def test_update_policy_keeps_content_when_only_description_changes(self, fake_polaris, polaris_conn):
+        old = {**self.POLICY, "content": json.dumps({"enable": True}), "description": "old"}
+        fake_polaris.route("GET", f"{self.POLICIES}/expiry", (200, {"policy": old}))
+        fake_polaris.route("PUT", f"{self.POLICIES}/expiry", (200, {"policy": old}))
+        PolarisCatalogHook(polaris_conn()).update_policy("sales", "expiry", description="new", catalog="c1")
+        put = fake_polaris.calls("PUT", f"{self.POLICIES}/expiry")[0].json
+        assert put["description"] == "new"
+        assert put["content"] == old["content"]  # Polaris rejects an update without content
+
+    def test_update_policy_rejects_content_that_is_not_json(self, fake_polaris, polaris_conn):
+        old = {**self.POLICY, "content": json.dumps({"enable": True})}
+        fake_polaris.route("GET", f"{self.POLICIES}/expiry", (200, {"policy": old}))
+        with pytest.raises(PolarisInvalidArgumentError, match="not valid JSON") as info:
+            PolarisCatalogHook(polaris_conn()).update_policy("sales", "expiry", "{oops", catalog="c1")
+        assert isinstance(info.value, ValueError)
+        assert not info.value.retryable
 
     def test_list_policies(self, fake_polaris, polaris_conn):
         def policies(request):
@@ -753,13 +867,29 @@ class TestCatalogHook:
 
     def test_attach_and_detach(self, fake_polaris, polaris_conn):
         mappings = f"{self.POLICIES}/expiry/mappings"
-        fake_polaris.route("PUT", mappings, _error(409, "already attached", "PolicyAttachException"))
+        fake_polaris.route("PUT", mappings, (204, None))  # Polaris accepts re-attaching the same policy
         fake_polaris.route("POST", mappings, _error(404, "not attached", "NotFoundException"))
         hook = PolarisCatalogHook(polaris_conn())
         target = {"type": "table-like", "path": ["sales", "orders"]}
-        hook.attach_policy("sales", "expiry", target, parameters={"k": "v"}, catalog="c1")  # 409 → no-op
+        hook.attach_policy("sales", "expiry", target, parameters={"k": "v"}, catalog="c1")
         assert fake_polaris.calls("PUT", mappings)[0].json == {"target": target, "parameters": {"k": "v"}}
         assert hook.detach_policy("sales", "expiry", target, catalog="c1", if_missing="skip") is False
+        with pytest.raises(PolarisNotFoundError):
+            hook.detach_policy("sales", "expiry", target, catalog="c1")
+
+    def test_attach_fails_when_another_policy_of_the_type_is_attached(self, fake_polaris, polaris_conn):
+        fake_polaris.route(
+            "PUT",
+            f"{self.POLICIES}/expiry/mappings",
+            _error(
+                409, "The policy mapping of same type already exists", "PolicyMappingAlreadyExistsException"
+            ),
+        )
+        with pytest.raises(PolarisConflictError, match="same type") as info:
+            PolarisCatalogHook(polaris_conn()).attach_policy(
+                "sales", "expiry", {"type": "namespace", "path": ["sales"]}, catalog="c1"
+            )
+        assert info.value.retryable is False
 
     def test_drop_policy(self, fake_polaris, polaris_conn):
         fake_polaris.route("DELETE", f"{self.POLICIES}/expiry", (204, None))
@@ -785,7 +915,7 @@ class TestCatalogHook:
         }
 
     def test_get_applicable_policies_table_needs_namespace(self, polaris_conn):
-        with pytest.raises(ValueError, match="namespace"):
+        with pytest.raises(PolarisInvalidArgumentError, match="namespace"):
             PolarisCatalogHook(polaris_conn()).get_applicable_policies(catalog="c1", table="t")
 
     def test_send_notification(self, fake_polaris, polaris_conn):
@@ -841,6 +971,16 @@ class TestIcebergCatalog:
         assert props["credential"] == "client-id:s3cr3t"
         assert props["audience"] == "aud"
         assert "auth" not in props
+
+    def test_oidc_with_custom_tls_uses_credential_flow(self, polaris_conn, capsys):
+        # pyiceberg's OAuth2 manager would request tokens without the connection's CA bundle.
+        props = PolarisCatalogHook(
+            polaris_conn(auth_type="oidc", oauth2_server_uri="https://idp/token", verify="/ca.pem")
+        ).get_iceberg_catalog_properties("c1")
+        assert "auth" not in props
+        assert props["credential"] == "client-id:s3cr3t"
+        assert props["ssl"] == {"cabundle": "/ca.pem"}
+        assert "client_secret_post" in capsys.readouterr().out  # Airflow 3 logs through structlog
 
     def test_token_and_tls(self, polaris_conn):
         props = PolarisCatalogHook(

@@ -32,8 +32,9 @@ All operators:
 * **fail without retrying** on errors a retry cannot fix: a misconfigured connection, rejected
   credentials, missing privileges (HTTP 403), a bad request or a missing entity. They raise
   ``AirflowFailException``, so the task's ``retries`` are not spent waiting on a fix that needs a
-  person. Transient errors (network failures, server errors, rate limiting, concurrent updates)
-  are raised as usual and retried. Code calling the hooks directly can check the same
+  person. An entity that already exists (with ``if_exists="fail"``) and a conflicting policy
+  attachment count as such errors too. Transient errors (network failures, server errors, rate
+  limiting, concurrent updates) are raised as usual and retried. Code calling the hooks directly can check the same
   classification through the ``retryable`` attribute of
   :class:`~airflow.providers.apache.polaris.exceptions.PolarisError`;
 * accept Polaris entities as plain dicts in Polaris's JSON shape, and all of their arguments are
@@ -179,7 +180,8 @@ PolarisCreatePolicyOperator
 
 :class:`~airflow.providers.apache.polaris.operators.policy.PolarisCreatePolicyOperator` creates a
 policy in a namespace. By default (``if_exists="update"``) an existing policy is updated when its
-content or description differ, so the task declares the desired state.
+content or description differ, so the task declares the desired state; an argument left out keeps
+its current value. An existing policy of a different type fails the task.
 
 .. exampleinclude:: /../tests/system/apache/polaris/example_polaris_policies.py
     :language: python
@@ -199,7 +201,9 @@ policy to ``{"type": "catalog"}``, ``{"type": "namespace", "path": [...]}`` or
 ``{"type": "table-like", "path": [..., "<table>"]}``;
 :class:`~airflow.providers.apache.polaris.operators.policy.PolarisDetachPolicyOperator` detaches
 it. :class:`~airflow.providers.apache.polaris.operators.policy.PolarisDropPolicyOperator` drops a
-policy (``detach_all=True`` detaches it everywhere first).
+policy (``detach_all=True`` detaches it everywhere first). Re-attaching a policy is a no-op, but a
+target holds at most one inheritable policy of each type: attaching a second one fails the task,
+so detach the old policy first.
 
 .. exampleinclude:: /../tests/system/apache/polaris/example_polaris_policies.py
     :language: python

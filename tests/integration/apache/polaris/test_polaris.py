@@ -149,6 +149,14 @@ def test_rbac(conn, catalog_name):
         hook.add_grant(catalog_name, catalog_role, grant)
         assert grant in [g.to_dict() for g in hook.list_grants(catalog_name, catalog_role)]
         assert hook.revoke_grant(catalog_name, catalog_role, grant)
+        # Revoking what is not granted: Polaris answers 400 GRANT_NOT_FOUND, treated as missing.
+        assert hook.revoke_grant(catalog_name, catalog_role, grant, if_missing="skip") is False
+        assert hook.revoke_catalog_role(principal_role, catalog_name, catalog_role) is True
+        assert (
+            hook.revoke_catalog_role(principal_role, catalog_name, catalog_role, if_missing="skip") is False
+        )
+        assert hook.revoke_principal_role(principal, principal_role) is True
+        assert hook.revoke_principal_role(principal, principal_role, if_missing="skip") is False
     finally:
         hook.revoke_catalog_role(principal_role, catalog_name, catalog_role, if_missing="skip")
         hook.delete_catalog_role(catalog_name, catalog_role, if_missing="skip")
@@ -173,11 +181,20 @@ def test_policies_resolve_per_table(conn, catalog_name):
     hook.attach_policy("sales", "expiry", {"type": "namespace", "path": ["sales"]})
     hook.attach_policy("sales", "expiry", {"type": "namespace", "path": ["sales"]})  # idempotent
 
+    hook.update_policy("sales", "expiry", description="Keep one snapshot")
     newer = {**content, "config": {"min_snapshot_to_keep": 5}}
     updated = hook.create_policy(
         "sales", "expiry", "system.snapshot-expiry", content=newer, if_exists="update"
     )
     assert json.loads(updated.content) == newer
+    assert updated.description == "Keep one snapshot"  # not cleared by a content-only update
+
+    # A target holds one inheritable policy per type: attaching a second one is refused.
+    hook.create_policy("sales", "expiry2", "system.snapshot-expiry", content=content)
+    with pytest.raises(PolarisConflictError) as info:
+        hook.attach_policy("sales", "expiry2", {"type": "namespace", "path": ["sales"]})
+    assert info.value.retryable is False
+    assert hook.drop_policy("sales", "expiry2")
 
     items = PolarisGetApplicablePoliciesOperator(
         task_id="t", namespace="sales", per_table=True, polaris_conn_id=conn_id

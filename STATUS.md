@@ -18,7 +18,7 @@ Last updated: 2026-10-22.
 | Fail fast | Operators fail without retries on errors a retry cannot fix (connection config, rejected credentials, 403, 400, 404); transient errors keep Airflow's retries. `PolarisError.retryable` exposes the classification to hook users | `ccc0662` |
 | Docs | `connections.rst` (auth, fields, troubleshooting), `operators/polaris.rst` (how-to with included snippets), `index.rst` | `8b2733d` |
 
-Checks at last update: 137 unit tests pass, 96% coverage; ruff (Airflow's root config), mypy and
+Checks at last update: 159 unit tests and 8 integration tests pass, 96% coverage; ruff (Airflow's root config), mypy and
 the `provider.yaml` schema / `get_provider_info.py` check are clean.
 
 ## Differences from the proposal
@@ -59,6 +59,20 @@ catalogs behind. Two test bugs fixed on the first run: the catalog payload lacke
 `default-base-location` the SDK model requires, and the fixture catalog now grants
 `CATALOG_MANAGE_CONTENT` to `catalog_admin` (root cannot create tables otherwise). Their compose
 file uses port 8181, like the quickstart; stop one before starting the other.
+
+## Review fixes (2026-10-22)
+
+A four-way review (correctness, conventions, simplification, tests) led to a simplification
+commit and these bug fixes, each verified against a real Polaris:
+
+- Revoke operators skip an absent assignment or grant (Polaris answers 400 `GRANT_NOT_FOUND`, not 404).
+- Attaching a policy no longer hides a 409: a second policy of the same type on a target fails.
+- Policy updates keep the description or content that is not passed (Polaris clears omitted fields).
+- 409 "already exists" is not retryable; network errors are translated and retryable.
+- Spark/Trino properties carry the scope, so Spark's token exchange refresh works.
+- pyiceberg OIDC with custom TLS uses the session-based flow; invalid arguments fail without retry.
+
+Convention fixes and test restructuring from the review are still open.
 
 ## Not verified yet
 

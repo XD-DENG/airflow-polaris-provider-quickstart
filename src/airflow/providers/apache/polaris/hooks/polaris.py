@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast, get_args
 from urllib.parse import urlsplit, urlunsplit
 
 import requests
+import urllib3
 from apache_polaris.sdk.catalog import (
     ApiClient as CatalogApiClient,
     Configuration as CatalogConfiguration,
@@ -71,7 +72,9 @@ from airflow.providers.apache.polaris.exceptions import (
     PolarisConflictError,
     PolarisConnectionError,
     PolarisForbiddenError,
+    PolarisInvalidArgumentError,
     PolarisNotFoundError,
+    PolarisRequestError,
     is_retryable_status,
 )
 from airflow.providers.common.compat.sdk import BaseHook, mask_secret
@@ -111,6 +114,14 @@ FALLBACK_TOKEN_TTL = 300
 #: Multi-level namespaces travel in URL paths joined with the ASCII unit separator.
 NAMESPACE_SEPARATOR = "\x1f"
 REALM_ERROR_TYPE = "MissingOrInvalidRealm"
+#: Polaris answers HTTP 400 with this type when revoking a role assignment or grant that is absent.
+GRANT_NOT_FOUND_TYPE = "GRANT_NOT_FOUND"
+#: Token request failures caused by the connection's URL, which a retry cannot fix.
+_INVALID_URL_ERRORS = (
+    requests.exceptions.InvalidURL,
+    requests.exceptions.InvalidSchema,
+    requests.exceptions.MissingSchema,
+)
 
 #: Iceberg Java catalog property -> Trino ``iceberg.rest-catalog.*`` property.
 _TRINO_KEYS = {
@@ -118,6 +129,7 @@ _TRINO_KEYS = {
     "warehouse": "warehouse",
     "token": "oauth2.token",
     "oauth2-server-uri": "oauth2.server-uri",
+    "scope": "oauth2.scope",
 }
 
 _SDK_API_EXCEPTIONS = (CatalogApiException, ManagementApiException)
@@ -144,7 +156,7 @@ def namespace_parts(namespace: str | Sequence[str]) -> list[str]:
     """Split ``"a.b"`` into ``["a", "b"]``; pass a list to use names that contain dots."""
     parts = namespace.split(".") if isinstance(namespace, str) else list(namespace)
     if not parts or any(not part for part in parts):
-        raise ValueError(f"Invalid namespace: {namespace!r}")
+        raise PolarisInvalidArgumentError(f"Invalid namespace: {namespace!r}")
     return parts
 
 
@@ -174,6 +186,20 @@ def _model(model_cls: type[_M], value: _M | dict[str, Any]) -> _M:
     if isinstance(value, model_cls):
         return value
     return cast("_M", model_cls.from_dict(value))  # type: ignore[attr-defined]
+
+
+def _json_equal(new: str | None, current: str | None) -> bool:
+    """Compare policy contents as JSON; ``new`` must be valid JSON."""
+    if new is None or current is None:
+        return new == current
+    try:
+        new_value = json.loads(new)
+    except ValueError:
+        raise PolarisInvalidArgumentError(f"Policy content is not valid JSON: {new[:200]!r}") from None
+    try:
+        return new_value == json.loads(current)
+    except ValueError:
+        return False
 
 
 def _action(method: Callable[..., Any]) -> str:
@@ -455,7 +481,8 @@ class PolarisHook(BaseHook):
             )
         except requests.RequestException as e:
             raise PolarisAuthenticationError(
-                f"Token request to {config.token_url} failed: {e}", retryable=True
+                f"Token request to {config.token_url} failed: {e}",
+                retryable=not isinstance(e, _INVALID_URL_ERRORS),
             ) from e
 
         if response.status_code != 200:
@@ -471,13 +498,11 @@ class PolarisHook(BaseHook):
             ) from None
         mask_secret(token)
 
-        expires_in = payload.get("expires_in")
-        if expires_in is not None:
-            lifetime = float(expires_in)
-        elif (exp := _jwt_expiry(token)) is not None:
-            lifetime = exp - time.time()
-        else:
-            lifetime = FALLBACK_TOKEN_TTL
+        try:
+            lifetime = float(payload["expires_in"])
+        except (KeyError, TypeError, ValueError):  # missing or not a number
+            exp = _jwt_expiry(token)
+            lifetime = exp - time.time() if exp is not None else FALLBACK_TOKEN_TTL
         margin = min(TOKEN_REFRESH_MARGIN, lifetime / 2)
         return token, time.monotonic() + max(lifetime - margin, 0)
 
@@ -577,8 +602,8 @@ class PolarisHook(BaseHook):
         Example: ``hook.call(hook.management_api.get_catalog, "analytics")``.
 
         On HTTP 401 the token is refreshed and the call retried once (except for
-        ``auth_type=token``, which has nothing to refresh). SDK errors are translated into
-        :class:`~airflow.providers.apache.polaris.exceptions.PolarisError` subclasses.
+        ``auth_type=token``, which has nothing to refresh). SDK and network errors are translated
+        into :class:`~airflow.providers.apache.polaris.exceptions.PolarisError` subclasses.
         """
         kwargs.setdefault("_request_timeout", self.config.timeout)
         refreshed = False
@@ -594,6 +619,8 @@ class PolarisHook(BaseHook):
                     refreshed = True
                     continue
                 raise self._translate(e) from e
+            except urllib3.exceptions.HTTPError as e:  # connection refused, timeout, broken connection
+                raise PolarisRequestError(f"Request to Polaris failed: {e}") from e
 
     def _translate(self, e: CatalogApiException | ManagementApiException) -> Exception:
         status = e.status or 0
@@ -670,9 +697,13 @@ class PolarisHook(BaseHook):
         query).
 
         Authentication: the engine gets a short-lived **token**, never the client secret. With
-        ``auth_type=internal`` the Iceberg Java client keeps that token fresh through Polaris token
-        exchange, so long jobs keep working. With ``auth_type=oidc`` the token cannot be refreshed
-        through Polaris, so jobs must finish before it expires.
+        ``auth_type=internal`` the Spark properties include the token endpoint and scope, so the
+        Iceberg Java client keeps the token fresh through Polaris token exchange and long jobs keep
+        working. Trino uses the scope only together with a credential, so a Trino catalog configured
+        with these properties works until the token expires (one hour by default); for a
+        long-lived Trino catalog, configure ``iceberg.rest-catalog.oauth2.credential`` instead. With
+        ``auth_type=oidc`` the token cannot be refreshed through Polaris, so jobs must finish
+        before it expires.
 
         :param catalog: Polaris catalog (the warehouse). Defaults to the connection's
             ``default_catalog``.
@@ -687,7 +718,10 @@ class PolarisHook(BaseHook):
             "token": self.get_token(),
         }
         if config.auth_type == "internal":
+            # Iceberg Java refreshes the token by token exchange, asking for this scope; its default
+            # ("catalog") is rejected by Polaris.
             props["oauth2-server-uri"] = config.token_url or ""
+            props["scope"] = config.scope or DEFAULT_SCOPE
         if engine == "spark":
             if config.realm:
                 props[f"header.{config.realm_header}"] = config.realm
@@ -726,11 +760,19 @@ class PolarisHook(BaseHook):
     def _skip_missing(
         self, if_missing: IfMissing, method: Callable[..., Any], *args: Any, **kwargs: Any
     ) -> bool:
-        """Call a delete/revoke/detach method; ``False`` if the entity was missing and skipped."""
+        """
+        Call a delete/revoke/detach method; ``False`` if the entity was missing and skipped.
+
+        Missing means HTTP 404, or HTTP 400 ``GRANT_NOT_FOUND``, which Polaris returns when the
+        role assignment or grant to revoke does not exist.
+        """
         try:
             self.call(method, *args, **kwargs)
-        except PolarisNotFoundError:
-            if if_missing == "skip":
+        except PolarisApiError as e:
+            missing = isinstance(e, PolarisNotFoundError) or (
+                e.status == 400 and e.error_type == GRANT_NOT_FOUND_TYPE
+            )
+            if missing and if_missing == "skip":
                 self.log.info("Nothing to %s: not found.", _action(method))
                 return False
             raise
@@ -1089,7 +1131,8 @@ class PolarisCatalogHook(PolarisHook):
         :param content: Policy content as a dict or JSON string; Polaris validates it against the
             type's schema.
         :param if_exists: ``"skip"`` returns the existing policy unchanged; ``"update"`` updates
-            its content and description when they differ.
+            its content and description when they differ. Either way, an existing policy of a
+            different type raises :class:`PolarisInvalidArgumentError`.
         """
         request = CreatePolicyRequest(
             name=policy_name, type=policy_type, description=description, content=self._content(content)
@@ -1100,6 +1143,11 @@ class PolarisCatalogHook(PolarisHook):
             if if_exists == "fail":
                 raise
             existing = self.load_policy(namespace, policy_name, catalog)
+            if existing.policy_type != policy_type:
+                raise PolarisInvalidArgumentError(
+                    f"Policy {policy_name!r} already exists with type {existing.policy_type!r}, "
+                    f"not {policy_type!r}; drop it first or use another name."
+                ) from None
             if if_exists == "update":
                 return self.update_policy(namespace, policy_name, content, description, catalog, existing)
             self.log.info("Policy %r already exists; skipping.", policy_name)
@@ -1115,17 +1163,20 @@ class PolarisCatalogHook(PolarisHook):
         catalog: str | None = None,
         current: Policy | None = None,
     ) -> Policy:
-        """Update a policy's content/description; a no-op when nothing changes."""
+        """
+        Update a policy's content and/or description; a no-op when nothing changes.
+
+        Polaris replaces both fields on every update, so a field that is not given keeps its
+        current value.
+        """
         current = current or self.load_policy(namespace, policy_name, catalog)
-        new_content = self._content(content)
-        unchanged_content = new_content is None or (
-            current.content is not None and json.loads(current.content) == json.loads(new_content)
-        )
-        if unchanged_content and (description is None or description == current.description):
+        new_content = self._content(content) if content is not None else current.content
+        new_description = description if description is not None else current.description
+        if _json_equal(new_content, current.content) and new_description == current.description:
             self.log.info("Policy %r is already up to date.", policy_name)
             return current
         request = UpdatePolicyRequest(
-            description=description, content=new_content, current_policy_version=current.version
+            description=new_description, content=new_content, current_policy_version=current.version
         )
         response = self.call(
             self.policy_api.update_policy, *self._scope(namespace, catalog), policy_name, request
@@ -1158,15 +1209,17 @@ class PolarisCatalogHook(PolarisHook):
         catalog: str | None = None,
     ) -> None:
         """
-        Attach a policy to a catalog, namespace or table. Re-attaching is a no-op.
+        Attach a policy to a catalog, namespace or table. Re-attaching the same policy is a no-op.
+
+        A target holds at most one inheritable policy of each type: if a *different* policy of the
+        same type is already attached, Polaris refuses with HTTP 409, raised as a non-retryable
+        :class:`PolarisConflictError`. Detach the other policy first.
 
         :param target: ``{"type": "catalog"}``, ``{"type": "namespace", "path": ["sales"]}`` or
             ``{"type": "table-like", "path": ["sales", "orders"]}``.
         """
         request = AttachPolicyRequest(target=_model(PolicyAttachmentTarget, target), parameters=parameters)
-        self._ignore_conflict(
-            self.policy_api.attach_policy, *self._scope(namespace, catalog), policy_name, request
-        )
+        self.call(self.policy_api.attach_policy, *self._scope(namespace, catalog), policy_name, request)
 
     def detach_policy(
         self,
@@ -1197,7 +1250,7 @@ class PolarisCatalogHook(PolarisHook):
         :param policy_type: Only return policies of this type.
         """
         if table and not namespace:
-            raise ValueError("table needs a namespace")
+            raise PolarisInvalidArgumentError("table needs a namespace")
         return self._paginate(
             self.policy_api.get_applicable_policies,
             self.resolve_catalog(catalog),
@@ -1253,9 +1306,11 @@ class PolarisCatalogHook(PolarisHook):
             config.auth_type == "oidc"
             and config.client_auth_method == "client_secret_basic"
             and not (config.audience or config.resource)
+            and config.verify is True
         ):
             # pyiceberg's refreshing OAuth2 manager: Basic client auth only, and it posts without the
-            # session headers, which is fine for an identity provider (no realm header wanted there).
+            # session headers, which is fine for an identity provider (no realm header wanted there),
+            # but also without the session's TLS settings, so only with default verification.
             oauth2: dict[str, Any] = {
                 "client_id": config.client_id,
                 "client_secret": config.client_secret,
@@ -1266,8 +1321,14 @@ class PolarisCatalogHook(PolarisHook):
             props["auth"] = {"type": "oauth2", "oauth2": oauth2}
         else:
             # Legacy credential flow: posts through the catalog session, so the realm header reaches
-            # Polaris's token endpoint (tokens are realm-bound). Always pass an explicit scope, since
-            # pyiceberg's default ("catalog") is rejected by Polaris.
+            # Polaris's token endpoint (tokens are realm-bound) and TLS settings apply. Always pass
+            # an explicit scope, since pyiceberg's default ("catalog") is rejected by Polaris.
+            if config.auth_type == "oidc" and config.client_auth_method == "client_secret_basic":
+                self.log.warning(
+                    "pyiceberg sends the client secret in the token request body (client_secret_post) "
+                    "for connection %r, which sets audience, resource or custom TLS verification.",
+                    self.polaris_conn_id,
+                )
             props["credential"] = f"{config.client_id}:{config.client_secret}"
             props["oauth2-server-uri"] = config.token_url
             # Without a scope pyiceberg sends "catalog", which identity providers may reject; set

@@ -144,9 +144,12 @@ class TestFailWithoutRetry:
             PolarisCreateCatalogOperator(task_id="t", catalog=CATALOG, if_exists="fail").execute({})
         assert info.value is error
 
-    def test_other_errors_are_untouched(self, cat):
-        with pytest.raises(ValueError, match="per_table"):
-            PolarisGetApplicablePoliciesOperator(task_id="t", table="x", per_table=True).execute({})
+    def test_other_errors_are_untouched(self, mgmt):
+        error = RuntimeError("boom")
+        mgmt["create_catalog"].side_effect = error
+        with pytest.raises(RuntimeError) as info:
+            PolarisCreateCatalogOperator(task_id="t", catalog=CATALOG).execute({})
+        assert info.value is error
 
     def test_applies_to_every_subclass(self):
         class MyOperator(PolarisBaseOperator):
@@ -237,6 +240,14 @@ class TestRbacOperators:
         mgmt["revoke_principal_role"].assert_called_once_with("p", "r", if_missing="skip")
         mgmt["assign_catalog_role"].assert_called_once_with("r", "cat", "w")
         mgmt["revoke_catalog_role"].assert_called_once_with("r", "cat", "w", if_missing="skip")
+
+    def test_grants_rendered_as_text_fail(self, mgmt):
+        op = PolarisGrantPrivilegeOperator(
+            task_id="t", catalog_name="c", catalog_role_name="w", grants="[{'type': 'catalog'}]"
+        )
+        with pytest.raises(AirflowFailException, match="render_template_as_native_obj"):
+            op.execute({})
+        mgmt["add_grant"].assert_not_called()
 
     def test_grant_accepts_one_or_many(self, mgmt):
         one = {"type": "catalog", "privilege": "TABLE_READ_DATA"}
@@ -418,9 +429,27 @@ class TestGetApplicablePolicies:
             ({"namespace": "s", "table": "t", "per_table": True}, "either table or per_table"),
         ],
     )
-    def test_invalid_arguments(self, cat, kwargs, match):
+    def test_invalid_arguments_fail_when_the_dag_is_parsed(self, kwargs, match):
         with pytest.raises(ValueError, match=match):
-            PolarisGetApplicablePoliciesOperator(task_id="t", **kwargs).execute({})
+            PolarisGetApplicablePoliciesOperator(task_id="t", **kwargs)
+
+    def test_invalid_namespace_fails_without_retry(self, cat):
+        op = PolarisGetApplicablePoliciesOperator(task_id="t", namespace="sales..eu", per_table=True)
+        with pytest.raises(AirflowFailException, match="Invalid namespace"):
+            op.execute({})
+
+    def test_one_policy_type_as_a_string(self, cat):
+        cat["get_applicable_policies"].return_value = [EXPIRY, ORPHANS]
+        result = PolarisGetApplicablePoliciesOperator(
+            task_id="t", policy_types="system.snapshot-expiry"
+        ).execute({})
+        assert cat["get_applicable_policies"].call_args.kwargs["policy_type"] == "system.snapshot-expiry"
+        assert [p["name"] for p in result] == ["expiry"]
+
+    def test_policy_types_rendered_as_text_fail(self, cat):
+        op = PolarisGetApplicablePoliciesOperator(task_id="t", policy_types="['system.snapshot-expiry']")
+        with pytest.raises(AirflowFailException, match="render_template_as_native_obj"):
+            op.execute({})
 
 
 class TestEndToEnd:
@@ -462,3 +491,52 @@ class TestEndToEnd:
                 },
             }
         ]
+
+    def test_revoking_an_absent_assignment_is_skipped(self, fake_polaris, polaris_conn):
+        fake_polaris.route(
+            "DELETE",
+            "/api/management/v1/principal-roles/pr/catalog-roles/lake/cr",
+            (
+                400,
+                {
+                    "error": {
+                        "message": "Operation failed: GRANT_NOT_FOUND",
+                        "type": "GRANT_NOT_FOUND",
+                        "code": 400,
+                    }
+                },
+            ),
+        )
+        op = PolarisRevokeCatalogRoleOperator(
+            task_id="t",
+            principal_role_name="pr",
+            catalog_name="lake",
+            catalog_role_name="cr",
+            polaris_conn_id=polaris_conn(),
+        )
+        assert op.execute({}) is False
+
+    def test_attaching_over_another_policy_of_the_type_fails_without_retry(self, fake_polaris, polaris_conn):
+        fake_polaris.route(
+            "PUT",
+            "/api/catalog/polaris/v1/lake/namespaces/sales/policies/expiry/mappings",
+            (
+                409,
+                {
+                    "error": {
+                        "message": "The policy mapping of same type (system.snapshot-expiry) already exists",
+                        "type": "PolicyMappingAlreadyExistsException",
+                        "code": 409,
+                    }
+                },
+            ),
+        )
+        op = PolarisAttachPolicyOperator(
+            task_id="t",
+            namespace="sales",
+            policy_name="expiry",
+            target={"type": "namespace", "path": ["sales"]},
+            polaris_conn_id=polaris_conn(default_catalog="lake"),
+        )
+        with pytest.raises(AirflowFailException, match="same type"):
+            op.execute({})

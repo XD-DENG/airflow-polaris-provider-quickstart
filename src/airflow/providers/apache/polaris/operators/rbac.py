@@ -27,6 +27,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
+from airflow.providers.apache.polaris.exceptions import PolarisInvalidArgumentError
 from airflow.providers.apache.polaris.operators.base import PolarisManagementOperator
 
 if TYPE_CHECKING:
@@ -35,7 +36,14 @@ if TYPE_CHECKING:
 
 
 def _as_list(grants: dict[str, Any] | list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [grants] if isinstance(grants, dict) else list(grants)
+    if isinstance(grants, dict):
+        return [grants]
+    if isinstance(grants, str):  # a Jinja template rendered to text instead of a list
+        raise PolarisInvalidArgumentError(
+            f"grants must be a dict or a list of dicts, got the string {grants[:200]!r}. If it comes "
+            "from a template, set render_template_as_native_obj=True on the DAG."
+        )
+    return list(grants)
 
 
 class PolarisCreatePrincipalRoleOperator(PolarisManagementOperator):

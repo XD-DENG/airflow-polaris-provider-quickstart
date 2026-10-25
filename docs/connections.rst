@@ -154,8 +154,10 @@ Using the connection with engines
 * :meth:`~airflow.providers.apache.polaris.hooks.polaris.PolarisHook.get_iceberg_rest_properties`
   returns Iceberg REST catalog properties for Spark (``engine="spark"``) or Trino
   (``engine="trino"``). They carry a short-lived token, never the client secret. With
-  ``internal`` auth the Iceberg Java client keeps the token fresh through Polaris token
-  exchange; with ``oidc`` the job must finish before the token expires.
+  ``internal`` auth they include the connection's scope, so Spark's Iceberg client keeps the
+  token fresh through Polaris token exchange. Trino applies the scope only together with a
+  credential, so a Trino catalog configured with these properties works until the token expires;
+  with ``oidc`` the job must finish before the token expires.
 
 Examples
 --------
