@@ -76,20 +76,25 @@ def catalog_spec():
 
 @pytest.fixture
 def catalog_name(conn, catalog_spec):
-    """A fresh catalog, deleted (with its contents) afterwards. Cleanup needs pyiceberg."""
-    pytest.importorskip("pyiceberg")
+    """A fresh catalog, deleted (with its contents) afterwards."""
     name = f"it_{uuid.uuid4().hex[:8]}"
     hook = PolarisManagementHook(conn())
     hook.create_catalog(catalog_spec(name))
-    # root's catalog_admin role manages metadata only; tables and policies need content privileges.
+    # Managing namespaces, tables and policies needs only root's catalog_admin role; pyiceberg's
+    # table access (vended credentials) also needs content privileges.
     hook.add_grant(name, "catalog_admin", {"type": "catalog", "privilege": "CATALOG_MANAGE_CONTENT"})
     yield name
     catalog_hook = PolarisCatalogHook(conn(default_catalog=name))
-    iceberg = catalog_hook.get_iceberg_catalog()
-    for namespace in iceberg.list_namespaces():
-        for table in iceberg.list_tables(namespace):
-            iceberg.purge_table(table)
-        for ident in catalog_hook.list_policies(list(namespace)):
+
+    def drop_namespace(namespace: list[str]) -> None:
+        for child in catalog_hook.list_namespaces(parent=namespace):
+            drop_namespace(child)
+        for table in catalog_hook.list_tables(namespace):
+            catalog_hook.drop_table(namespace, table.name, purge=True, if_missing="skip")
+        for ident in catalog_hook.list_policies(namespace):
             catalog_hook.drop_policy(namespace, ident.name, detach_all=True, if_missing="skip")
-        iceberg.drop_namespace(namespace)
+        catalog_hook.drop_namespace(namespace, if_missing="skip")
+
+    for namespace in catalog_hook.list_namespaces():
+        drop_namespace(namespace)
     hook.delete_catalog(name, if_missing="skip")

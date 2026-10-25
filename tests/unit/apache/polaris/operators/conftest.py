@@ -32,7 +32,7 @@ def management_hook():
 
 @pytest.fixture
 def catalog_hook():
-    """The (autospecced) ``PolarisCatalogHook`` instance that policy operators create."""
+    """The (autospecced) ``PolarisCatalogHook`` instance that catalog API operators create."""
     with mock.patch(f"{OPERATORS_BASE}.PolarisCatalogHook", autospec=True) as hook_class:
         hook = hook_class.return_value
         hook.resolve_catalog.side_effect = lambda catalog: catalog or "analytics"

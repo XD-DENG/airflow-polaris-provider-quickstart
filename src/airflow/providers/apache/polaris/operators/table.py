@@ -30,27 +30,25 @@ from airflow.providers.apache.polaris.hooks.polaris import namespace_parts
 from airflow.providers.apache.polaris.operators.base import PolarisCatalogBaseOperator
 
 if TYPE_CHECKING:
-    from apache_polaris.sdk.catalog.models.load_table_result import LoadTableResult
-
     from airflow.providers.apache.polaris.hooks.polaris import IfExists, IfMissing
     from airflow.providers.common.compat.sdk import Context
 
 
-def table_to_dict(result: LoadTableResult, namespace: str | Sequence[str], table: str) -> dict[str, Any]:
+def table_to_dict(result: dict[str, Any], namespace: str | Sequence[str], table: str) -> dict[str, Any]:
     """
-    Return a JSON-serializable summary of a loaded table.
+    Return a summary of a table as returned by the hook (Iceberg REST ``LoadTableResult`` JSON).
 
     The response's ``config`` and ``storage-credentials`` are left out on purpose: they can carry
     storage credentials, which must not reach XCom.
     """
-    metadata = result.metadata
+    metadata = result.get("metadata") or {}
     return {
         "namespace": namespace_parts(namespace),
         "name": table,
-        "table_uuid": metadata.table_uuid,
-        "location": metadata.location,
-        "metadata_location": result.metadata_location,
-        "format_version": metadata.format_version,
+        "table_uuid": metadata.get("table-uuid"),
+        "location": metadata.get("location"),
+        "metadata_location": result.get("metadata-location"),
+        "format_version": metadata.get("format-version"),
     }
 
 
@@ -74,7 +72,8 @@ class PolarisCreateTableOperator(PolarisCatalogBaseOperator):
         [{"source-id": 1, "transform": "identity", "direction": "asc", "null-order":
         "nulls-first"}]}``.
     :param location: Optional base location; defaults to one derived from the namespace's.
-    :param properties: Optional table properties.
+    :param properties: Optional table properties, for example ``{"format-version": "3"}``;
+        values are strings.
     :param catalog: Catalog; defaults to the connection's ``default_catalog``.
     :param if_exists: ``"skip"`` (default) succeeds and returns the existing table unchanged;
         ``"fail"`` raises.
@@ -151,8 +150,9 @@ class PolarisDropTableOperator(PolarisCatalogBaseOperator):
     :param namespace: Namespace of the table, as ``"a.b"`` or ``["a", "b"]``.
     :param table: Table name.
     :param purge: Also delete the table's data and metadata files (default ``False``: only the
-        catalog entry is removed). Irreversible; Polaris refuses it unless
-        ``DROP_WITH_PURGE_ENABLED`` is set for the catalog.
+        catalog entry is removed). Irreversible; Polaris refuses it (HTTP 403) unless the
+        catalog property ``polaris.config.drop-with-purge.enabled`` is ``"true"`` or the server
+        enables the ``DROP_WITH_PURGE_ENABLED`` feature.
     :param catalog: Catalog; defaults to the connection's ``default_catalog``.
     :param if_missing: ``"skip"`` (default) succeeds when the table does not exist;
         ``"fail"`` raises.
@@ -196,8 +196,9 @@ class PolarisUpdateTablePropertiesOperator(PolarisCatalogBaseOperator):
     :param namespace: Namespace of the table, as ``"a.b"`` or ``["a", "b"]``.
     :param table: Table name.
     :param updates: Properties to set, for example ``{"history.expire.max-snapshot-age-ms":
-        "604800000"}``.
-    :param removals: Property keys to remove; keys that do not exist are ignored.
+        "604800000"}``. Values are strings.
+    :param removals: Property keys to remove; keys that do not exist are ignored. A key cannot be
+        both updated and removed.
     :param catalog: Catalog; defaults to the connection's ``default_catalog``.
     :param polaris_conn_id: :ref:`Polaris connection id <howto/connection:polaris>`.
     :return: ``{"updated": [...], "removed": [...], "properties": {...}}``: the keys this run

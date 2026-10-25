@@ -20,7 +20,6 @@ import json
 from datetime import datetime
 
 import pytest
-from apache_polaris.sdk.catalog.models.load_table_result import LoadTableResult
 
 from airflow.providers.apache.polaris.operators.table import (
     PolarisCreateTableOperator,
@@ -30,7 +29,7 @@ from airflow.providers.apache.polaris.operators.table import (
     PolarisUpdateTablePropertiesOperator,
     table_to_dict,
 )
-from airflow.providers.common.compat.sdk import DAG
+from airflow.providers.common.compat.sdk import DAG, AirflowFailException
 
 from tests_common.test_utils.compat import DagSerialization
 
@@ -52,14 +51,14 @@ SUMMARY = {
 
 
 def test_table_to_dict_leaves_out_storage_config_and_credentials():
-    summary = table_to_dict(LoadTableResult.from_dict(RESULT_BODY), "sales", "orders")
+    summary = table_to_dict(RESULT_BODY, "sales", "orders")
     assert summary == SUMMARY
     assert "VENDED" not in json.dumps(summary)
 
 
 class TestPolarisCreateTableOperator:
     def test_execute(self, catalog_hook):
-        catalog_hook.create_table.return_value = LoadTableResult.from_dict(RESULT_BODY)
+        catalog_hook.create_table.return_value = RESULT_BODY
         partition_spec = {
             "fields": [{"source-id": 1, "field-id": 1000, "name": "b", "transform": "bucket[4]"}]
         }
@@ -131,7 +130,7 @@ class TestPolarisUpdateTablePropertiesOperator:
 
 class TestPolarisRegisterTableOperator:
     def test_execute(self, catalog_hook):
-        catalog_hook.register_table.return_value = LoadTableResult.from_dict(RESULT_BODY)
+        catalog_hook.register_table.return_value = RESULT_BODY
         result = PolarisRegisterTableOperator(
             task_id="t", namespace="sales", table="orders", metadata_location="s3://lake/m.json"
         ).execute({})
@@ -174,3 +173,16 @@ def test_operators_serialize():
     assert sorted(restored.task_ids) == sorted(dag.task_ids)
     assert restored.get_task("create").table == "{{ params.table }}"
     assert restored.get_task("create").schema == SCHEMA
+
+
+def test_invalid_properties_fail_without_retry(fake_polaris, polaris_conn):
+    op = PolarisUpdateTablePropertiesOperator(
+        task_id="t",
+        namespace="sales",
+        table="orders",
+        updates={"write.target-file-size-bytes": 536870912},
+        polaris_conn_id=polaris_conn(default_catalog="lake"),
+    )
+    with pytest.raises(AirflowFailException, match="values must be strings"):
+        op.execute({})
+    assert not fake_polaris.calls("GET", "/api/catalog/v1/lake/namespaces/sales/tables/orders")

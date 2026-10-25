@@ -19,7 +19,7 @@ Last updated: 2026-10-22.
 | Namespaces and tables | 8 operators (`operators/namespace.py`, `operators/table.py`): create / update properties / drop namespaces; create / drop (`purge=False` by default) / update properties / register / rename tables. Definitions in Iceberg REST JSON; no storage credentials requested or returned. Scope decided with Polaris PMC members: the provider manages everything a Polaris catalog defines; table data stays with pyiceberg and engines | see git log |
 | Docs | `connections.rst` (auth, fields, troubleshooting), `operators/polaris.rst` (how-to with included snippets), `index.rst` | `8b2733d` |
 
-Checks at last update: 232 unit tests, 11 integration tests and 3 system tests pass, 96% coverage; ruff (Airflow's root config), mypy and
+Checks at last update: 249 unit tests, 13 integration tests and 3 system tests pass, 96% coverage; ruff (Airflow's root config), mypy and
 the `provider.yaml` schema / `get_provider_info.py` check are clean.
 
 ## Differences from the proposal
@@ -92,6 +92,12 @@ Worth reporting to Polaris:
   lost); the hook builds the concrete models instead.
 - **Polaris (1.8) answers 409 "Concurrent modification"** to a namespace properties request that
   both sets and removes keys, after applying only the updates. The hook sends two requests.
+- **SDK cannot parse (or send) tables with Iceberg v3 field defaults** (`initial-default`,
+  `write-default`): its `PrimitiveTypeValue` model rejects them, although Polaris accepts them.
+  The hook therefore sends create-table bodies verbatim and reads table responses as Iceberg REST
+  JSON (`*_without_preload_content`), so table methods return dicts, not SDK models.
+
+Details and draft issues: `Airflow-Polaris-Upstream-Bugs.md` (outside the repo).
 
 ## Not verified yet
 

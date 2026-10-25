@@ -1025,6 +1025,29 @@ class TestNamespaces:
         fake_polaris.route("HEAD", f"{self.NAMESPACES}/sales", response)
         assert PolarisCatalogHook(polaris_conn()).namespace_exists("sales", catalog="c1") is exists
 
+    @pytest.mark.parametrize(
+        ("kwargs", "match"),
+        [
+            ({"updates": {"a": 1}}, "updates values must be strings.*not for: a"),
+            ({"removals": "a"}, "removals must be a list of strings.*render_template_as_native_obj"),
+            ({"removals": ["a", 1]}, "removals must be a list of strings"),
+            ({"updates": "{}"}, "updates must be a dict.*render_template_as_native_obj"),
+            ({"updates": {"a": "1", "b": "2"}, "removals": ["b"]}, "both updated and removed: b"),
+        ],
+    )
+    def test_update_properties_rejects_invalid_changes(self, fake_polaris, polaris_conn, kwargs, match):
+        with pytest.raises(PolarisInvalidArgumentError, match=match) as info:
+            PolarisCatalogHook(polaris_conn()).update_namespace_properties("sales", catalog="c1", **kwargs)
+        assert info.value.retryable is False
+        assert not fake_polaris.calls("POST", f"{self.NAMESPACES}/sales/properties")
+
+    def test_create_namespace_rejects_properties_that_are_not_strings(self, fake_polaris, polaris_conn):
+        with pytest.raises(PolarisInvalidArgumentError, match="properties values must be strings"):
+            PolarisCatalogHook(polaris_conn()).create_namespace(
+                "sales", properties={"retention-days": 7}, catalog="c1"
+            )
+        assert not fake_polaris.calls("POST", self.NAMESPACES)
+
 
 def _table(location: str = "s3://lake/sales/orders", **metadata) -> dict:
     """A LoadTableResult body, including the storage config and credentials Polaris can vend."""
@@ -1080,7 +1103,7 @@ class TestTables:
             properties={"owner": "x"},
             catalog="c1",
         )
-        assert result.metadata.table_uuid == "uuid-1"
+        assert result["metadata"]["table-uuid"] == "uuid-1"
         (request,) = fake_polaris.calls("POST", self.TABLES)
         assert request.json == {
             "name": "orders",
@@ -1145,9 +1168,8 @@ class TestTables:
         fake_polaris.route("POST", self.TABLES, _error(409, "Table already exists", "AlreadyExistsException"))
         fake_polaris.route("GET", f"{self.TABLES}/orders", (200, _table()))
         hook = PolarisCatalogHook(polaris_conn())
-        assert hook.create_table(
-            "sales", "orders", self.SCHEMA, catalog="c1", if_exists="skip"
-        ).metadata_location
+        existing = hook.create_table("sales", "orders", self.SCHEMA, catalog="c1", if_exists="skip")
+        assert existing["metadata-location"] == "s3://lake/sales/orders/metadata/00001.metadata.json"
         assert fake_polaris.calls("GET", f"{self.TABLES}/orders")[0].query == {"snapshots": ["refs"]}
         with pytest.raises(PolarisConflictError) as info:
             hook.create_table("sales", "orders", self.SCHEMA, catalog="c1")
@@ -1209,7 +1231,7 @@ class TestTables:
         (commit,) = fake_polaris.calls("POST", f"{self.TABLES}/orders")
         assert commit.json == {
             "identifier": {"namespace": ["sales"], "name": "orders"},
-            "requirements": [],
+            "requirements": [{"type": "assert-table-uuid", "uuid": "uuid-1"}],
             "updates": [
                 {"action": "set-properties", "updates": {"new": "2"}},
                 {"action": "remove-properties", "removals": ["old"]},
@@ -1302,6 +1324,102 @@ class TestTables:
     def test_table_exists(self, fake_polaris, polaris_conn, response, exists):
         fake_polaris.route("HEAD", f"{self.TABLES}/orders", response)
         assert PolarisCatalogHook(polaris_conn()).table_exists("sales", "orders", catalog="c1") is exists
+
+    def test_create_table_sends_iceberg_v3_definitions_the_sdk_models_reject(
+        self, fake_polaris, polaris_conn
+    ):
+        # Field defaults (format v3) fail the SDK's models, both in requests and in responses.
+        schema = {
+            "type": "struct",
+            "fields": [{"id": 1, "name": "id", "type": "long", "required": False, "initial-default": 5}],
+        }
+        fake_polaris.route(
+            "POST",
+            self.TABLES,
+            (200, _table(**{"format-version": 3, "schemas": [{"schema-id": 0, **schema}]})),
+        )
+        result = PolarisCatalogHook(polaris_conn()).create_table(
+            "sales", "orders", schema, properties={"format-version": "3"}, catalog="c1"
+        )
+        assert result["metadata"]["format-version"] == 3
+        assert fake_polaris.calls("POST", self.TABLES)[0].json == {
+            "name": "orders",
+            "schema": schema,
+            "properties": {"format-version": "3"},
+        }
+
+    def test_create_table_explains_a_definition_polaris_cannot_parse(self, fake_polaris, polaris_conn):
+        fake_polaris.route(
+            "POST", self.TABLES, _error(400, "HTTP 400 Bad Request", "WebApplicationException")
+        )
+        with pytest.raises(PolarisApiError, match="could not parse the table definition") as info:
+            PolarisCatalogHook(polaris_conn()).create_table("sales", "orders", {"fields": []}, catalog="c1")
+        assert info.value.retryable is False
+
+    def test_create_table_keeps_other_bad_requests_unchanged(self, fake_polaris, polaris_conn):
+        fake_polaris.route(
+            "POST",
+            self.TABLES,
+            _error(400, "Cannot find source column for partition field", "ValidationException"),
+        )
+        with pytest.raises(PolarisApiError, match="Cannot find source column") as info:
+            PolarisCatalogHook(polaris_conn()).create_table("sales", "orders", self.SCHEMA, catalog="c1")
+        assert "could not parse" not in str(info.value)
+
+    def test_create_table_rejects_properties_that_are_not_strings(self, fake_polaris, polaris_conn):
+        with pytest.raises(PolarisInvalidArgumentError, match="properties values must be strings"):
+            PolarisCatalogHook(polaris_conn()).create_table(
+                "sales", "orders", self.SCHEMA, properties={"format-version": 2}, catalog="c1"
+            )
+        assert not fake_polaris.calls("POST", self.TABLES)
+
+    @pytest.mark.parametrize(
+        ("kwargs", "match"),
+        [
+            ({"updates": {"a": True}}, "updates values must be strings"),
+            ({"removals": "a"}, "removals must be a list of strings"),
+            ({"updates": {"a": "1"}, "removals": ["a"]}, "both updated and removed: a"),
+        ],
+    )
+    def test_update_table_properties_rejects_invalid_changes(self, fake_polaris, polaris_conn, kwargs, match):
+        with pytest.raises(PolarisInvalidArgumentError, match=match):
+            PolarisCatalogHook(polaris_conn()).update_table_properties(
+                "sales", "orders", catalog="c1", **kwargs
+            )
+        assert not fake_polaris.calls("GET", f"{self.TABLES}/orders")
+
+    def test_update_table_properties_retries_after_the_table_changed(self, fake_polaris, polaris_conn):
+        # The UUID requirement failed: the table was dropped and re-created since it was loaded.
+        fake_polaris.route("GET", f"{self.TABLES}/orders", (200, _table(properties={})))
+        fake_polaris.route(
+            "POST",
+            f"{self.TABLES}/orders",
+            _error(409, "Requirement failed: UUID does not match", "CommitFailedException"),
+        )
+        with pytest.raises(PolarisConflictError) as info:
+            PolarisCatalogHook(polaris_conn()).update_table_properties(
+                "sales", "orders", updates={"a": "1"}, catalog="c1"
+            )
+        assert info.value.retryable is True
+
+    def test_load_table_returns_the_iceberg_rest_json(self, fake_polaris, polaris_conn):
+        body = _table()
+        body["metadata"]["schemas"] = [
+            {
+                "type": "struct",
+                "schema-id": 0,
+                "fields": [{"id": 1, "name": "id", "type": "long", "required": False, "initial-default": 5}],
+            }
+        ]
+        fake_polaris.route("GET", f"{self.TABLES}/orders", (200, body))
+        assert PolarisCatalogHook(polaris_conn()).load_table("sales", "orders", catalog="c1") == body
+
+    def test_load_table_missing(self, fake_polaris, polaris_conn):
+        fake_polaris.route(
+            "GET", f"{self.TABLES}/orders", _error(404, "Table does not exist", "NoSuchTableException")
+        )
+        with pytest.raises(PolarisNotFoundError, match="Table does not exist"):
+            PolarisCatalogHook(polaris_conn()).load_table("sales", "orders", catalog="c1")
 
     def test_load_table_does_not_request_credentials(self, fake_polaris, polaris_conn):
         fake_polaris.route("GET", f"{self.TABLES}/orders", (200, _table()))

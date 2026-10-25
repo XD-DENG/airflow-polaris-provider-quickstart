@@ -38,7 +38,8 @@ class PolarisCreateNamespaceOperator(PolarisCatalogBaseOperator):
         :ref:`howto/operator:PolarisCreateNamespaceOperator`
 
     :param namespace: Namespace to create, as ``"a.b"`` or ``["a", "b"]``; its parent must exist.
-    :param properties: Optional namespace properties, for example ``{"owner": "data-eng"}``.
+    :param properties: Optional namespace properties, for example ``{"owner": "data-eng"}``;
+        values are strings.
     :param catalog: Catalog; defaults to the connection's ``default_catalog``.
     :param if_exists: ``"skip"`` (default) succeeds and returns the existing namespace unchanged;
         ``"fail"`` raises.
@@ -80,8 +81,9 @@ class PolarisUpdateNamespacePropertiesOperator(PolarisCatalogBaseOperator):
         :ref:`howto/operator:PolarisUpdateNamespacePropertiesOperator`
 
     :param namespace: Namespace, as ``"a.b"`` or ``["a", "b"]``.
-    :param updates: Properties to set.
-    :param removals: Property keys to remove; keys that do not exist are reported as missing.
+    :param updates: Properties to set; values are strings.
+    :param removals: Property keys to remove; keys that do not exist are reported as missing. A
+        key cannot be both updated and removed.
     :param catalog: Catalog; defaults to the connection's ``default_catalog``.
     :param polaris_conn_id: :ref:`Polaris connection id <howto/connection:polaris>`.
     :return: ``{"updated": [...], "removed": [...], "missing": [...]}``: property keys.

@@ -144,11 +144,12 @@ def polaris_quickstart_tables():
     @task
     def show_state() -> None:
         hook = PolarisCatalogHook(polaris_conn_id=ROOT_CONN_ID)
-        table = hook.load_table("inventory", "stock")
+        table = hook.load_table("inventory", "stock")  # Iceberg REST JSON
+        metadata = table["metadata"]
         print(f"Namespaces: {hook.list_namespaces()}")
         print(f"inventory properties: {hook.get_namespace_properties('inventory')}")
-        print(f"inventory.stock: uuid {table.metadata.table_uuid}, metadata {table.metadata_location}")
-        print(f"inventory.stock properties: {table.metadata.properties}")
+        print(f"inventory.stock: uuid {metadata['table-uuid']}, metadata {table['metadata-location']}")
+        print(f"inventory.stock properties: {metadata.get('properties')}")
 
     [create_inventory, create_archive] >> update_namespace >> create_table
     (

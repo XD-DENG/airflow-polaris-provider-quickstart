@@ -140,7 +140,7 @@ with DAG(
 
     @task
     def get_metadata_location() -> str | None:
-        return PolarisCatalogHook().load_table("archive", "orders_2026", catalog=CATALOG).metadata_location
+        return PolarisCatalogHook().load_table("archive", "orders_2026", catalog=CATALOG)["metadata-location"]
 
     metadata_location = get_metadata_location()
 

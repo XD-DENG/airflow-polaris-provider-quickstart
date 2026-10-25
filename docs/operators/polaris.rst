@@ -145,8 +145,9 @@ PolarisCreateTableOperator
 
 :class:`~airflow.providers.apache.polaris.operators.table.PolarisCreateTableOperator` creates a
 table. The schema, partition spec and sort order use the JSON shapes of the Iceberg REST
-specification; ``spec-id`` and ``order-id`` may be omitted. An existing table is returned
-unchanged, without comparing its definition.
+specification and are sent as given, so newer features such as format v3 field defaults work;
+Polaris validates them. ``spec-id`` and ``order-id`` may be omitted, and property values are
+strings. An existing table is returned unchanged, without comparing its definition.
 
 .. exampleinclude:: /../tests/system/apache/polaris/example_polaris_tables.py
     :language: python
@@ -161,7 +162,9 @@ PolarisUpdateTablePropertiesOperator
 
 :class:`~airflow.providers.apache.polaris.operators.table.PolarisUpdateTablePropertiesOperator`
 sets and/or removes table properties. It reads the table first and commits only what would
-change, so re-running it does nothing.
+change, so re-running it does nothing. Like pyiceberg, it commits only if the table's UUID is
+unchanged, so a table dropped and re-created in the meantime is left alone (the task fails and
+its retries reload the table).
 
 .. exampleinclude:: /../tests/system/apache/polaris/example_polaris_tables.py
     :language: python
@@ -191,8 +194,9 @@ PolarisDropTableOperator
 
 :class:`~airflow.providers.apache.polaris.operators.table.PolarisDropTableOperator` drops a table.
 By default only the catalog entry is removed and the data and metadata files stay in storage;
-``purge=True`` also deletes them, which Polaris allows only when ``DROP_WITH_PURGE_ENABLED`` is
-set for the catalog.
+``purge=True`` also deletes them, which Polaris allows only when the catalog property
+``polaris.config.drop-with-purge.enabled`` is ``"true"`` (or the server enables the
+``DROP_WITH_PURGE_ENABLED`` feature).
 
 .. exampleinclude:: /../tests/system/apache/polaris/example_polaris_tables.py
     :language: python

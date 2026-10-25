@@ -38,6 +38,7 @@ from apache_polaris.sdk.catalog import (
 from apache_polaris.sdk.catalog.api.catalog_api import CatalogAPI
 from apache_polaris.sdk.catalog.api.policy_api import PolicyAPI
 from apache_polaris.sdk.catalog.exceptions import ApiException as CatalogApiException
+from apache_polaris.sdk.catalog.models.assert_table_uuid import AssertTableUUID
 from apache_polaris.sdk.catalog.models.attach_policy_request import AttachPolicyRequest
 from apache_polaris.sdk.catalog.models.commit_table_request import CommitTableRequest
 from apache_polaris.sdk.catalog.models.create_namespace_request import CreateNamespaceRequest
@@ -100,7 +101,6 @@ if TYPE_CHECKING:
 
     from apache_polaris.sdk.catalog.models.applicable_policy import ApplicablePolicy
     from apache_polaris.sdk.catalog.models.load_policy_response import LoadPolicyResponse
-    from apache_polaris.sdk.catalog.models.load_table_result import LoadTableResult
     from apache_polaris.sdk.catalog.models.policy import Policy
     from apache_polaris.sdk.catalog.models.policy_identifier import PolicyIdentifier
     from apache_polaris.sdk.management import PrincipalWithCredentials
@@ -218,37 +218,72 @@ def _json_equal(new: str | None, current: str | None) -> bool:
         return False
 
 
+def _template_hint(value: Any) -> str:
+    """Return a hint for a value that should be a dict or list but arrived as text (a template)."""
+    if isinstance(value, str):
+        return " If it comes from a template, set render_template_as_native_obj=True on the Dag."
+    return ""
+
+
 def _json_object(name: str, value: Any) -> dict[str, Any]:
     """Check that ``value`` is a JSON object (dict), with a hint for templates rendered as text."""
     if isinstance(value, dict):
         return value
-    hint = (
-        " If it comes from a template, set render_template_as_native_obj=True on the Dag."
-        if isinstance(value, str)
-        else ""
+    raise PolarisInvalidArgumentError(
+        f"{name} must be a dict, got {type(value).__name__}.{_template_hint(value)}"
     )
-    raise PolarisInvalidArgumentError(f"{name} must be a dict, got {type(value).__name__}.{hint}")
 
 
-class _CreateTableRequest(CreateTableRequest):
+def _string_map(name: str, value: Any) -> dict[str, str]:
+    """Check that ``value`` maps strings to strings, as Iceberg and Polaris properties do."""
+    value = _json_object(name, value)
+    invalid = sorted(str(key) for key, item in value.items() if not isinstance(item, str))
+    if invalid:
+        raise PolarisInvalidArgumentError(
+            f"{name} values must be strings (Iceberg properties are text); not for: {', '.join(invalid)}."
+        )
+    return value
+
+
+def _string_list(name: str, value: Any) -> list[str]:
+    """Check that ``value`` is a list of strings; a bare string is refused, not split into letters."""
+    if isinstance(value, (list, tuple)) and all(isinstance(item, str) for item in value):
+        return list(value)
+    raise PolarisInvalidArgumentError(
+        f"{name} must be a list of strings, got {value!r}.{_template_hint(value)}"
+    )
+
+
+def _property_changes(updates: Any, removals: Any) -> tuple[dict[str, str], list[str]]:
+    """Validate property updates and removals; a key cannot be in both (the Iceberg REST spec's 422)."""
+    updates = _string_map("updates", updates) if updates is not None else {}
+    removals = _string_list("removals", removals) if removals is not None else []
+    if overlap := sorted(set(updates) & set(removals)):
+        raise PolarisInvalidArgumentError(
+            f"Properties cannot be both updated and removed: {', '.join(overlap)}."
+        )
+    return updates, removals
+
+
+class _VerbatimCreateTableRequest(CreateTableRequest):
     """
-    A ``CreateTableRequest`` that sends its partition spec and sort order exactly as given.
+    A ``CreateTableRequest`` whose body is sent exactly as given, bypassing the SDK's models.
 
-    The SDK drops ``spec-id`` and ``order-id`` when it serializes requests, because the Iceberg
-    REST OpenAPI spec marks them read-only; Polaris's parser requires them and answers a bare
-    HTTP 400 without them.
+    The SDK's models drop ``spec-id`` and ``order-id`` (read-only in the Iceberg REST OpenAPI
+    spec, but required by Polaris, which answers a bare HTTP 400 without them) and reject valid
+    definitions such as Iceberg v3 field defaults. Polaris validates the definition itself.
     """
 
-    _verbatim: dict[str, Any] = PrivateAttr(default_factory=dict)
+    _body: dict[str, Any] = PrivateAttr(default_factory=dict)
 
     @classmethod
-    def from_body(cls, body: dict[str, Any]) -> _CreateTableRequest:
-        request = cast("_CreateTableRequest", cls.from_dict(body))
-        request._verbatim = {key: body[key] for key in ("partition-spec", "write-order") if key in body}
+    def of(cls, body: dict[str, Any]) -> _VerbatimCreateTableRequest:
+        request = cls.model_construct()
+        request._body = body
         return request
 
     def to_dict(self) -> dict[str, Any]:
-        return {**super().to_dict(), **self._verbatim}
+        return self._body
 
 
 def _action(method: Callable[..., Any]) -> str:
@@ -1110,6 +1145,26 @@ class PolarisCatalogHook(PolarisHook):
         """Return the ``(prefix, namespace)`` path parameters for a namespace in a catalog."""
         return self.resolve_catalog(catalog), encode_namespace(namespace)
 
+    def _call_json(self, method: Callable[..., Any], *args: Any, **kwargs: Any) -> dict[str, Any]:
+        """
+        Like :meth:`call`, for an SDK ``*_without_preload_content`` method; return the JSON body.
+
+        Table responses are not parsed into the SDK's models: those reject valid tables (Iceberg v3
+        field defaults, for example), and the Iceberg REST JSON is what callers need anyway.
+        """
+
+        def request(**request_kwargs: Any) -> dict[str, Any]:
+            response = method(*args, **request_kwargs)
+            try:
+                body = response.data.decode("utf-8")
+            finally:
+                response.release_conn()
+            if not 200 <= response.status <= 299:
+                raise CatalogApiException(status=response.status, reason=response.reason, body=body)
+            return json.loads(body) if body else {}
+
+        return self.call(request, **kwargs)
+
     # ---- Namespaces and tables ----------------------------------------------------------------
 
     def list_namespaces(
@@ -1163,6 +1218,8 @@ class PolarisCatalogHook(PolarisHook):
             failing. They are not compared with or updated to ``properties``.
         """
         parts, prefix = namespace_parts(namespace), self.resolve_catalog(catalog)
+        if properties is not None:
+            properties = _string_map("properties", properties)
         request = CreateNamespaceRequest(namespace=parts, properties=properties)
         return self._create_or_get(
             if_exists,
@@ -1183,8 +1240,10 @@ class PolarisCatalogHook(PolarisHook):
         """
         Set and/or remove namespace properties; returns the keys updated, removed and missing.
 
-        Removing a key that does not exist is not an error (it is reported as missing).
+        Removing a key that does not exist is not an error (it is reported as missing). A key
+        cannot be both updated and removed.
         """
+        updates, removals = _property_changes(updates, removals)
         prefix, encoded = self._scope(namespace, catalog)
         result = UpdateNamespacePropertiesResponse(updated=[], removed=[], missing=[])
         # Polaris (1.8) answers 409 "Concurrent modification" when one request both sets and removes
@@ -1226,22 +1285,26 @@ class PolarisCatalogHook(PolarisHook):
 
     def load_table(
         self, namespace: str | Sequence[str], table: str, catalog: str | None = None
-    ) -> LoadTableResult:
+    ) -> dict[str, Any]:
         """
-        Return a table's metadata, without vending storage credentials.
+        Return a table as the Iceberg REST ``LoadTableResult`` JSON, without vending credentials.
 
-        Only snapshots referenced by branches and tags are loaded, to keep the response small.
+        The result has ``metadata-location`` and ``metadata`` (with ``table-uuid``, ``location``,
+        ``properties``, ...). Only snapshots referenced by branches and tags are loaded, to keep
+        the response small.
         """
-        return self.call(
-            self.iceberg_catalog_api.load_table, *self._scope(namespace, catalog), table, snapshots="refs"
+        return self._call_json(
+            self.iceberg_catalog_api.load_table_without_preload_content,
+            *self._scope(namespace, catalog),
+            table,
+            snapshots="refs",
         )
 
     def get_table_location(
         self, namespace: str | Sequence[str], table: str, catalog: str | None = None
     ) -> str | None:
         """Return a table's base location, without vending storage credentials."""
-        result = self.load_table(namespace, table, catalog)
-        return result.metadata.location if result.metadata else None
+        return self.load_table(namespace, table, catalog).get("metadata", {}).get("location")
 
     def create_table(
         self,
@@ -1254,11 +1317,12 @@ class PolarisCatalogHook(PolarisHook):
         properties: dict[str, str] | None = None,
         catalog: str | None = None,
         if_exists: IfExists = "fail",
-    ) -> LoadTableResult:
+    ) -> dict[str, Any]:
         """
-        Create an Iceberg table. Its definition uses the Iceberg REST spec's JSON shapes.
+        Create an Iceberg table and return it as in :meth:`load_table`.
 
-        Storage credentials are not requested: creating a table needs none.
+        The definition uses the Iceberg REST spec's JSON shapes and is sent as given; Polaris
+        validates it. Storage credentials are not requested: creating a table needs none.
 
         :param schema: e.g. ``{"type": "struct", "fields": [{"id": 1, "name": "id", "type": "long",
             "required": False}]}``.
@@ -1269,6 +1333,7 @@ class PolarisCatalogHook(PolarisHook):
             "transform": "identity", "direction": "asc", "null-order": "nulls-first"}]}``.
             ``order-id`` defaults to 1 (0 for an order without fields, i.e. unsorted).
         :param location: Base location; defaults to one derived from the namespace's.
+        :param properties: Table properties, e.g. ``{"format-version": "3"}``; values are strings.
         :param if_exists: ``"skip"`` returns the existing table instead of failing. Its definition
             is not compared with or updated to the one given.
         """
@@ -1281,14 +1346,28 @@ class PolarisCatalogHook(PolarisHook):
         if location is not None:
             body["location"] = location
         if properties is not None:
-            body["properties"] = _json_object("properties", properties)
-        request = _CreateTableRequest.from_body(body)
+            body["properties"] = _string_map("properties", properties)
+        request = _VerbatimCreateTableRequest.of(body)
         prefix, encoded = self._scope(namespace, catalog)
+
+        def create() -> dict[str, Any]:
+            try:
+                return self._call_json(
+                    self.iceberg_catalog_api.create_table_without_preload_content, prefix, encoded, request
+                )
+            except PolarisApiError as e:
+                # Polaris answers a bare "HTTP 400 Bad Request" when it cannot parse the definition.
+                if e.status == 400 and e.error_type == "WebApplicationException":
+                    raise PolarisApiError(
+                        e.status,
+                        f"{e.message}. Polaris could not parse the table definition: check the schema, "
+                        "partition spec and sort order against the Iceberg REST specification",
+                        e.error_type,
+                    ) from e
+                raise
+
         return self._create_or_get(
-            if_exists,
-            f"Table {table!r}",
-            lambda: self.call(self.iceberg_catalog_api.create_table, prefix, encoded, request),
-            lambda: self.load_table(namespace, table, catalog),
+            if_exists, f"Table {table!r}", create, lambda: self.load_table(namespace, table, catalog)
         )
 
     def drop_table(
@@ -1303,7 +1382,8 @@ class PolarisCatalogHook(PolarisHook):
         Drop a table.
 
         :param purge: Also delete the table's data and metadata files. Irreversible; Polaris
-            refuses it unless ``DROP_WITH_PURGE_ENABLED`` is set for the catalog.
+            refuses it unless the catalog property ``polaris.config.drop-with-purge.enabled`` is
+            ``"true"`` or the server enables the ``DROP_WITH_PURGE_ENABLED`` feature.
         :return: ``True`` if dropped, ``False`` if it was missing and ``if_missing="skip"``.
         """
         return self._skip_missing(
@@ -1325,12 +1405,18 @@ class PolarisCatalogHook(PolarisHook):
         """
         Set and/or remove table properties, committing only what would change.
 
+        The commit requires the table's UUID to be unchanged, as pyiceberg's commits do, so a
+        table dropped and re-created in between is not modified. A key cannot be both updated and
+        removed.
+
         :return: ``{"updated": [...], "removed": [...], "properties": {...}}``: the keys changed by
             this call and the table's properties afterwards. Re-running is a no-op.
         """
-        current = dict(self.load_table(namespace, table, catalog).metadata.properties or {})
-        changed = {key: value for key, value in (updates or {}).items() if current.get(key) != value}
-        removed = [key for key in removals or [] if key in current]
+        updates, removals = _property_changes(updates, removals)
+        metadata = self.load_table(namespace, table, catalog)["metadata"]
+        current = dict(metadata.get("properties") or {})
+        changed = {key: value for key, value in updates.items() if current.get(key) != value}
+        removed = [key for key in removals if key in current]
         if not changed and not removed:
             self.log.info("Table %r properties are already up to date.", table)
             return {"updated": [], "removed": [], "properties": current}
@@ -1341,16 +1427,19 @@ class PolarisCatalogHook(PolarisHook):
             changes.append(TableUpdate(RemovePropertiesUpdate(action="remove-properties", removals=removed)))
         request = CommitTableRequest(
             identifier=TableIdentifier(namespace=namespace_parts(namespace), name=table),
-            requirements=[],
+            requirements=[AssertTableUUID(type="assert-table-uuid", uuid=metadata["table-uuid"])],
             updates=changes,
         )
-        response = self.call(
-            self.iceberg_catalog_api.update_table, *self._scope(namespace, catalog), table, request
+        response = self._call_json(
+            self.iceberg_catalog_api.update_table_without_preload_content,
+            *self._scope(namespace, catalog),
+            table,
+            request,
         )
         return {
             "updated": sorted(changed),
             "removed": sorted(removed),
-            "properties": dict(response.metadata.properties or {}),
+            "properties": dict(response["metadata"].get("properties") or {}),
         }
 
     def register_table(
@@ -1360,9 +1449,9 @@ class PolarisCatalogHook(PolarisHook):
         metadata_location: str,
         catalog: str | None = None,
         if_exists: IfExists = "fail",
-    ) -> LoadTableResult:
+    ) -> dict[str, Any]:
         """
-        Register an existing Iceberg table in Polaris from its metadata file.
+        Register an existing Iceberg table from its metadata file; return it as in :meth:`load_table`.
 
         :param metadata_location: The table's current ``metadata.json``, e.g. when moving a table
             from another catalog. It must lie within the catalog's allowed locations.
@@ -1374,7 +1463,9 @@ class PolarisCatalogHook(PolarisHook):
         return self._create_or_get(
             if_exists,
             f"Table {table!r}",
-            lambda: self.call(self.iceberg_catalog_api.register_table, prefix, encoded, request),
+            lambda: self._call_json(
+                self.iceberg_catalog_api.register_table_without_preload_content, prefix, encoded, request
+            ),
             lambda: self.load_table(namespace, table, catalog),
         )
 

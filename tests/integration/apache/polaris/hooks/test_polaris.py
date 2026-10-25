@@ -21,7 +21,11 @@ import uuid
 
 import pytest
 
-from airflow.providers.apache.polaris.exceptions import PolarisAuthenticationError, PolarisConflictError
+from airflow.providers.apache.polaris.exceptions import (
+    PolarisApiError,
+    PolarisAuthenticationError,
+    PolarisConflictError,
+)
 from airflow.providers.apache.polaris.hooks.polaris import (
     PolarisCatalogHook,
     PolarisHook,
@@ -148,11 +152,10 @@ def test_table_lifecycle(conn, catalog_name):
         },
         properties={"owner": "x"},
     )
-    assert created.metadata.default_spec_id == 0
-    assert created.metadata.default_sort_order_id == 1
-    assert hook.create_table("sales", "orders", schema, if_exists="skip").metadata.table_uuid == (
-        created.metadata.table_uuid
-    )
+    uuid = created["metadata"]["table-uuid"]
+    assert created["metadata"]["default-spec-id"] == 0
+    assert created["metadata"]["default-sort-order-id"] == 1
+    assert hook.create_table("sales", "orders", schema, if_exists="skip")["metadata"]["table-uuid"] == uuid
 
     result = hook.update_table_properties("sales", "orders", updates={"tier": "gold"}, removals=["owner"])
     assert (result["updated"], result["removed"]) == (["tier"], ["owner"])
@@ -162,12 +165,39 @@ def test_table_lifecycle(conn, catalog_name):
     assert (
         hook.rename_table("sales", "orders", "orders_v2", new_namespace="archive", if_missing="skip") is False
     )
-    metadata_location = hook.load_table("archive", "orders_v2").metadata_location
+    metadata_location = hook.load_table("archive", "orders_v2")["metadata-location"]
 
     assert hook.drop_table("archive", "orders_v2") is True  # the metadata files stay
     registered = hook.register_table("sales", "orders", metadata_location)
-    assert registered.metadata.table_uuid == created.metadata.table_uuid
+    assert registered["metadata"]["table-uuid"] == uuid
     assert hook.register_table("sales", "orders", metadata_location, if_exists="skip")
 
     assert hook.drop_table("sales", "orders", purge=True) is True
     assert hook.drop_table("sales", "orders", if_missing="skip") is False
+
+
+def test_iceberg_v3_table_with_field_defaults(conn, catalog_name):
+    # The SDK's models can neither send nor read field defaults; the hook uses the JSON directly.
+    hook = PolarisCatalogHook(conn(default_catalog=catalog_name))
+    hook.create_namespace("v3")
+    schema = {
+        "type": "struct",
+        "fields": [
+            {"id": 1, "name": "id", "type": "long", "required": False, "initial-default": 5},
+            {"id": 2, "name": "region", "type": "string", "required": False, "write-default": "eu"},
+        ],
+    }
+    created = hook.create_table("v3", "events", schema, properties={"format-version": "3"})
+    assert created["metadata"]["format-version"] == 3
+    fields = hook.load_table("v3", "events")["metadata"]["schemas"][0]["fields"]
+    assert (fields[0]["initial-default"], fields[1]["write-default"]) == (5, "eu")
+    assert hook.update_table_properties("v3", "events", updates={"owner": "x"})["updated"] == ["owner"]
+
+
+def test_invalid_table_definition_fails_with_an_explanation(conn, catalog_name):
+    hook = PolarisCatalogHook(conn(default_catalog=catalog_name))
+    hook.create_namespace("bad")
+    schema = {"type": "struct", "fields": [{"id": 1, "name": "id", "type": "long"}]}  # no "required"
+    with pytest.raises(PolarisApiError, match="could not parse the table definition") as info:
+        hook.create_table("bad", "t", schema)
+    assert info.value.retryable is False
