@@ -30,3 +30,5 @@ Package apache-airflow-providers-apache-polaris
 
 This is detailed commit list of changes for versions provider package: ``apache.polaris``.
 For high-level changelog, see :doc:`package information including changelog <index>`.
+
+.. airflow-providers-commits::
