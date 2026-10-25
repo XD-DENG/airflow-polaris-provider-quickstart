@@ -2,7 +2,7 @@
 
 Runs the [Apache Polaris quickstart](https://polaris.apache.org/) (Polaris + RustFS for S3
 storage, with a catalog, principal and roles created for you) plus an Airflow 3.3.2 instance that
-has this provider installed and a ready-to-use `polaris_default` connection.
+has this provider installed and a ready-to-use `polaris_quickstart` connection.
 
 | File | What it is |
 |---|---|
@@ -33,10 +33,16 @@ Remove everything: same command with `down -v`.
 
 ## What is pre-configured
 
-`polaris_default` connection (set by `AIRFLOW_CONN_POLARIS_DEFAULT`): the quickstart's `root`
-principal, realm `POLARIS`, `default_catalog=quickstart_catalog`, reaching Polaris at
-`http://polaris:8181` on the compose network. **Admin → Connections → Test** should report
-"Authenticated and read the config of catalog 'quickstart_catalog'."
+**The `polaris_quickstart` connection.** An Airflow Connection stores how to reach and log in to an
+external system; tasks refer to it by its ID. This one holds the quickstart's `root` principal
+(client ID and secret), realm `POLARIS`, `default_catalog=quickstart_catalog`, and reaches Polaris
+at `http://polaris:8181` on the compose network. Every Polaris task in the demo DAGs names it
+explicitly with `polaris_conn_id=POLARIS_CONN_ID`.
+
+It is defined in `docker-compose.airflow.yml` as the environment variable
+`AIRFLOW_CONN_POLARIS_QUICKSTART`: Airflow reads any `AIRFLOW_CONN_<ID>` variable as the connection
+`<id>`. Connections defined this way are not stored in Airflow's database, so they are not listed
+under **Admin → Connections** in the UI.
 
 The variables upstream's file uses (`ROOT_CLIENT_ID`, `ROOT_CLIENT_SECRET`, `POLARIS_REALM`,
 `CATALOG_NAME`) also flow into the Airflow connection, so overriding them keeps both in sync.

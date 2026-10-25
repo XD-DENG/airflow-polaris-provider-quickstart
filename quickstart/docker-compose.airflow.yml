@@ -16,7 +16,7 @@
 # under the License.
 
 # Overlay for the Polaris quickstart (docker-compose.yml, a verbatim copy of upstream's file):
-# adds an Airflow instance with this provider installed and a ready-made `polaris_default`
+# adds an Airflow instance with this provider installed and a ready-made `polaris_quickstart`
 # connection. Run both files together; see README.md.
 services:
   # Upstream's bucket-setup fails when the bucket already exists, so running `up` again on a
@@ -50,9 +50,11 @@ services:
       AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "True"
       AIRFLOW__CORE__LOAD_EXAMPLES: "False"
       AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "False"
-      # The quickstart's root principal, realm and catalog (same variables and defaults as
-      # docker-compose.yml). Polaris is reached on the compose network, not localhost.
-      AIRFLOW_CONN_POLARIS_DEFAULT: >-
+      # The Airflow Connection `polaris_quickstart` that the demo DAGs use (Airflow reads
+      # AIRFLOW_CONN_<ID> variables as connections). It holds the quickstart's root principal,
+      # realm and catalog (same variables and defaults as docker-compose.yml). Polaris is reached
+      # on the compose network, not localhost.
+      AIRFLOW_CONN_POLARIS_QUICKSTART: >-
         {"conn_type": "polaris",
          "host": "http://polaris:8181",
          "login": "${ROOT_CLIENT_ID:-root}",

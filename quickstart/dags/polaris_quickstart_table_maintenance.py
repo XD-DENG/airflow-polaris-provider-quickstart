@@ -49,6 +49,12 @@ from airflow.providers.apache.polaris.operators.rbac import (
 from airflow.sdk import dag, task
 
 CATALOG = os.environ.get("POLARIS_QUICKSTART_CATALOG", "quickstart_catalog")
+
+# Every Polaris task authenticates through this Airflow Connection, which holds Polaris's URL,
+# the client ID and secret, and the realm. It is defined in docker-compose.airflow.yml as the
+# environment variable AIRFLOW_CONN_POLARIS_QUICKSTART (Airflow reads connections from variables
+# named AIRFLOW_CONN_<ID>), so it does not appear under Admin -> Connections in the UI.
+POLARIS_CONN_ID = "polaris_quickstart"
 NAMESPACE = "sales"
 EXPIRY = "system.snapshot-expiry"
 
@@ -63,16 +69,21 @@ def _expiry(days: int, keep: int | None = None) -> dict[str, Any]:
 @dag(schedule=None, tags=["polaris", "quickstart"])
 def polaris_quickstart_table_maintenance():
     maintainer_role = PolarisCreateCatalogRoleOperator(
-        task_id="create_maintainer_role", catalog_name=CATALOG, role_name="table_maintainer"
+        task_id="create_maintainer_role",
+        polaris_conn_id=POLARIS_CONN_ID,
+        catalog_name=CATALOG,
+        role_name="table_maintainer",
     )
     grant_content = PolarisGrantPrivilegeOperator(
         task_id="grant_manage_content",
+        polaris_conn_id=POLARIS_CONN_ID,
         catalog_name=CATALOG,
         catalog_role_name="table_maintainer",
         grants={"type": "catalog", "privilege": "CATALOG_MANAGE_CONTENT"},
     )
     assign_maintainer = PolarisAssignCatalogRoleOperator(
         task_id="assign_to_service_admin",
+        polaris_conn_id=POLARIS_CONN_ID,
         principal_role_name="service_admin",
         catalog_name=CATALOG,
         catalog_role_name="table_maintainer",
@@ -83,7 +94,7 @@ def polaris_quickstart_table_maintenance():
         from pyiceberg.schema import Schema
         from pyiceberg.types import LongType, NestedField, StringType
 
-        catalog = PolarisCatalogHook().get_iceberg_catalog()
+        catalog = PolarisCatalogHook(polaris_conn_id=POLARIS_CONN_ID).get_iceberg_catalog()
         catalog.create_namespace_if_not_exists(NAMESPACE)
         schema = Schema(
             NestedField(1, "id", LongType(), required=False),
@@ -95,6 +106,7 @@ def polaris_quickstart_table_maintenance():
 
     keep_7_days = PolarisCreatePolicyOperator(
         task_id="create_keep_7_days",
+        polaris_conn_id=POLARIS_CONN_ID,
         namespace=NAMESPACE,
         policy_name="keep-7-days",
         policy_type=EXPIRY,
@@ -103,12 +115,14 @@ def polaris_quickstart_table_maintenance():
     )
     attach_7_days = PolarisAttachPolicyOperator(
         task_id="attach_to_namespace",
+        polaris_conn_id=POLARIS_CONN_ID,
         namespace=NAMESPACE,
         policy_name="keep-7-days",
         target={"type": "namespace", "path": [NAMESPACE]},
     )
     keep_30_days = PolarisCreatePolicyOperator(
         task_id="create_keep_30_days",
+        polaris_conn_id=POLARIS_CONN_ID,
         namespace=NAMESPACE,
         policy_name="keep-30-days",
         policy_type=EXPIRY,
@@ -117,12 +131,17 @@ def polaris_quickstart_table_maintenance():
     )
     attach_30_days = PolarisAttachPolicyOperator(
         task_id="override_on_orders",
+        polaris_conn_id=POLARIS_CONN_ID,
         namespace=NAMESPACE,
         policy_name="keep-30-days",
         target={"type": "table-like", "path": [NAMESPACE, "orders"]},
     )
     resolve = PolarisGetApplicablePoliciesOperator(
-        task_id="resolve_policies", namespace=NAMESPACE, policy_types=[EXPIRY], per_table=True
+        task_id="resolve_policies",
+        polaris_conn_id=POLARIS_CONN_ID,
+        namespace=NAMESPACE,
+        policy_types=[EXPIRY],
+        per_table=True,
     )
 
     @task
