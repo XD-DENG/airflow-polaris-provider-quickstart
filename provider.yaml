@@ -31,6 +31,9 @@ lifecycle: incubation
 source-date-epoch: 1792281600
 
 # Note that those versions are maintained by release manager - do not update them manually
+# with the exception of case where other provider in sources has >= new provider version.
+# In such case adding >= NEW_VERSION and bumping to NEW_VERSION in a provider have
+# to be done in the same PR
 versions:
   - 0.1.0
 
@@ -40,7 +43,7 @@ integrations:
     how-to-guide:
       - /docs/apache-airflow-providers-apache-polaris/operators/polaris.rst
     tags:
-      - software
+      - apache
 
 hooks:
   - integration-name: Apache Polaris

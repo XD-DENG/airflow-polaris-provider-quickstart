@@ -65,6 +65,13 @@ store them).
 .. toctree::
     :hidden:
     :maxdepth: 1
+    :caption: References
+
+    Python API <_api/airflow/providers/apache/polaris/index>
+
+.. toctree::
+    :hidden:
+    :maxdepth: 1
     :caption: System tests
 
     System Tests <_api/tests/system/apache/polaris/index>
@@ -74,7 +81,6 @@ store them).
     :maxdepth: 1
     :caption: Resources
 
-    Python API <_api/airflow/providers/apache/polaris/index>
     Example Dags <https://github.com/apache/airflow/tree/providers-apache-polaris/|version|/providers/apache/polaris/tests/system/apache/polaris>
     PyPI Repository <https://pypi.org/project/apache-airflow-providers-apache-polaris/>
     Installing from sources <installing-providers-from-sources>
@@ -94,9 +100,9 @@ apache-airflow-providers-apache-polaris package
 ------------------------------------------------------
 
 `Apache Polaris <https://polaris.apache.org/>`__ provider for Apache Airflow.
-Owns the ``polaris`` connection type, hooks for the Polaris Management API and the
-Polaris-only catalog APIs (policies, notifications), and idempotent operators for
-catalogs, principals, roles, grants and policies.
+Owns the ``polaris`` connection type, hooks for the Polaris Management API and catalog
+APIs, and idempotent operators for catalogs, namespaces, tables, principals, roles,
+grants and policies.
 
 
 Release: 0.1.0
@@ -130,8 +136,25 @@ PIP package                                 Version required
 Optional dependencies
 ---------------------
 
+These extras install optional third-party libraries that enable additional features of the provider.
+Install them when installing from PyPI. For example:
+
+.. code-block:: bash
+
+    pip install apache-airflow-providers-apache-polaris[iceberg]
+
+
 ===========  ====================
 Extra        Dependencies
 ===========  ====================
 ``iceberg``  ``pyiceberg>=0.12.0``
 ===========  ====================
+
+Downloading official packages
+-----------------------------
+
+You can download officially released packages and verify their checksums and signatures from the
+`Official Apache Download site <https://downloads.apache.org/airflow/providers/>`_
+
+* `The apache-airflow-providers-apache-polaris 0.1.0 sdist package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_apache_polaris-0.1.0.tar.gz>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_apache_polaris-0.1.0.tar.gz.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_apache_polaris-0.1.0.tar.gz.sha512>`__)
+* `The apache-airflow-providers-apache-polaris 0.1.0 wheel package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_apache_polaris-0.1.0-py3-none-any.whl>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_apache_polaris-0.1.0-py3-none-any.whl.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_apache_polaris-0.1.0-py3-none-any.whl.sha512>`__)

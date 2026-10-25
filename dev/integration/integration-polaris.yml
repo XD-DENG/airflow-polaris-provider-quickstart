@@ -23,6 +23,9 @@ services:
   polaris:
     image: apache/polaris:1.8.0
     labels:
+      org.apache.airflow.breeze: "true"
+      org.apache.airflow.breeze.worktree: "${BREEZE_WORKTREE_PATH:-}"
+      org.apache.airflow.breeze.host: "${BREEZE_HOST_ID:-}"
       breeze.description: "Integration required for Apache Polaris hooks and operators."
     environment:
       POLARIS_BOOTSTRAP_CREDENTIALS: POLARIS,root,s3cr3t

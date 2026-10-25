@@ -36,7 +36,7 @@ authors = [
 maintainers = [
     {name="Apache Software Foundation", email="dev@airflow.apache.org"},
 ]
-keywords = [ "airflow-provider", "apache", "polaris", "airflow", "integration" ]
+keywords = [ "airflow-provider", "apache.polaris", "airflow", "integration" ]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
@@ -128,5 +128,6 @@ include = [
     "provider.yaml",
     "src/airflow/__init__.py",
     "src/airflow/providers/__init__.py",
+    "src/airflow/providers/apache/__init__.py",
     "tests/",
 ]

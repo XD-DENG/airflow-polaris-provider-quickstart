@@ -16,6 +16,8 @@
 # under the License.
 from __future__ import annotations
 
+import inspect
+
 import pytest
 
 from airflow.providers.apache.polaris.exceptions import (
@@ -27,10 +29,21 @@ from airflow.providers.apache.polaris.exceptions import (
     PolarisNotFoundError,
 )
 from airflow.providers.apache.polaris.hooks.polaris import PolarisCatalogHook, PolarisManagementHook
+from airflow.providers.apache.polaris.operators import catalog, namespace, policy, principal, rbac, table
 from airflow.providers.apache.polaris.operators.base import PolarisBaseOperator
 from airflow.providers.apache.polaris.operators.catalog import PolarisCreateCatalogOperator
 from airflow.providers.apache.polaris.operators.policy import PolarisDropPolicyOperator
 from airflow.providers.common.compat.sdk import AirflowFailException
+
+OPERATORS = sorted(
+    (
+        cls
+        for module in (catalog, namespace, policy, principal, rbac, table)
+        for name, cls in inspect.getmembers(module, inspect.isclass)
+        if name.endswith("Operator") and cls.__module__ == module.__name__ and "Base" not in name
+    ),
+    key=lambda cls: cls.__name__,
+)
 
 CATALOG = {
     "type": "INTERNAL",
@@ -55,6 +68,17 @@ class TestBase:
         assert PolarisDropPolicyOperator(task_id="t", namespace="n", policy_name="p").polaris_conn_id == (
             "polaris_default"
         )
+
+    @pytest.mark.parametrize("operator", OPERATORS, ids=lambda cls: cls.__name__)
+    def test_every_operator_templates_the_connection_id(self, operator):
+        assert "polaris_conn_id" in operator.template_fields
+
+    def test_connection_id_is_rendered_before_the_hook_is_created(self):
+        op = PolarisDropPolicyOperator(
+            task_id="t", namespace="n", policy_name="p", polaris_conn_id="{{ params.conn_id }}"
+        )
+        op.render_template_fields({"params": {"conn_id": "polaris_prod"}})
+        assert op.hook.polaris_conn_id == "polaris_prod"
 
 
 class TestFailWithoutRetry:

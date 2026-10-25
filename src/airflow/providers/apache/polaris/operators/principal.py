@@ -51,7 +51,11 @@ class PolarisCreatePrincipalOperator(PolarisManagementBaseOperator):
     :return: The principal as a dict (name, client id, properties); never credentials.
     """
 
-    template_fields: Sequence[str] = ("principal_name", "properties")
+    template_fields: Sequence[str] = (
+        *PolarisManagementBaseOperator.template_fields,
+        "principal_name",
+        "properties",
+    )
     template_fields_renderers = {"properties": "json"}
 
     def __init__(
@@ -94,7 +98,10 @@ class PolarisDeletePrincipalOperator(PolarisManagementBaseOperator):
     :return: ``True`` if deleted, ``False`` if it did not exist.
     """
 
-    template_fields: Sequence[str] = ("principal_name",)
+    template_fields: Sequence[str] = (
+        *PolarisManagementBaseOperator.template_fields,
+        "principal_name",
+    )
 
     def __init__(self, *, principal_name: str, if_missing: IfMissing = "skip", **kwargs: Any) -> None:
         super().__init__(**kwargs)

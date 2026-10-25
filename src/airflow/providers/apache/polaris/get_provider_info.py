@@ -31,7 +31,7 @@ def get_provider_info():
                 "integration-name": "Apache Polaris",
                 "external-doc-url": "https://polaris.apache.org/",
                 "how-to-guide": ["/docs/apache-airflow-providers-apache-polaris/operators/polaris.rst"],
-                "tags": ["software"],
+                "tags": ["apache"],
             }
         ],
         "hooks": [

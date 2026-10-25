@@ -29,7 +29,7 @@ All operators:
 * take ``polaris_conn_id`` (default ``polaris_default``, see :ref:`howto/connection:polaris`);
 * are **idempotent** by default: creating something that exists, or deleting something that is
   gone, succeeds (``if_exists="skip"``, ``if_missing="skip"``; pass ``"fail"`` to raise instead),
-  so tasks are safe to retry and DAGs safe to re-run;
+  so tasks are safe to retry and Dags safe to re-run;
 * **fail without retrying** on errors a retry cannot fix: a misconfigured connection, rejected
   credentials, missing privileges (HTTP 403), a bad request or a missing entity. They raise
   ``AirflowFailException``, so the task's ``retries`` are not spent waiting on a fix that needs a
@@ -38,11 +38,12 @@ All operators:
   limiting, concurrent updates) are raised as usual and retried. Code calling the hooks directly
   can check the same classification through the ``retryable`` attribute of
   :class:`~airflow.providers.apache.polaris.exceptions.PolarisError`;
-* accept Polaris entities as plain dicts in Polaris's JSON shape. The names and definitions they
-  act on (catalog, namespace, role, principal, policy, grants, properties, targets) are templated;
-  ``polaris_conn_id`` and the behaviour switches (``if_exists``, ``if_missing``, ``cascade``, ...)
-  are not. Fields that take a dict or list need ``render_template_as_native_obj=True`` on the Dag
-  when they come from a template;
+* accept Polaris entities as plain dicts in Polaris's JSON shape. ``polaris_conn_id`` and the
+  names and definitions they act on (catalog, namespace, role, principal, policy, grants,
+  properties, targets) are templated, so one Dag can target several environments through
+  ``params``; the behaviour switches (``if_exists``, ``if_missing``, ``cascade``, ...) are not.
+  Fields that take a dict or list need ``render_template_as_native_obj=True`` on the Dag when
+  they come from a template;
 * return only JSON-serializable, non-secret values.
 
 Catalogs

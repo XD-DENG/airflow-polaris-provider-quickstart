@@ -41,7 +41,7 @@ def _as_list(grants: dict[str, Any] | list[dict[str, Any]]) -> list[dict[str, An
     if isinstance(grants, str):  # a Jinja template rendered to text instead of a list
         raise PolarisInvalidArgumentError(
             f"grants must be a dict or a list of dicts, got the string {grants[:200]!r}. If it comes "
-            "from a template, set render_template_as_native_obj=True on the DAG."
+            "from a template, set render_template_as_native_obj=True on the Dag."
         )
     return list(grants)
 
@@ -61,7 +61,11 @@ class PolarisCreatePrincipalRoleOperator(PolarisManagementBaseOperator):
     :return: The principal role as a dict.
     """
 
-    template_fields: Sequence[str] = ("role_name", "properties")
+    template_fields: Sequence[str] = (
+        *PolarisManagementBaseOperator.template_fields,
+        "role_name",
+        "properties",
+    )
 
     def __init__(
         self,
@@ -92,7 +96,10 @@ class PolarisDeletePrincipalRoleOperator(PolarisManagementBaseOperator):
     :return: ``True`` if deleted, ``False`` if it did not exist.
     """
 
-    template_fields: Sequence[str] = ("role_name",)
+    template_fields: Sequence[str] = (
+        *PolarisManagementBaseOperator.template_fields,
+        "role_name",
+    )
 
     def __init__(self, *, role_name: str, if_missing: IfMissing = "skip", **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -119,7 +126,12 @@ class PolarisCreateCatalogRoleOperator(PolarisManagementBaseOperator):
     :return: The catalog role as a dict.
     """
 
-    template_fields: Sequence[str] = ("catalog_name", "role_name", "properties")
+    template_fields: Sequence[str] = (
+        *PolarisManagementBaseOperator.template_fields,
+        "catalog_name",
+        "role_name",
+        "properties",
+    )
 
     def __init__(
         self,
@@ -153,7 +165,11 @@ class PolarisDeleteCatalogRoleOperator(PolarisManagementBaseOperator):
     :return: ``True`` if deleted, ``False`` if it did not exist.
     """
 
-    template_fields: Sequence[str] = ("catalog_name", "role_name")
+    template_fields: Sequence[str] = (
+        *PolarisManagementBaseOperator.template_fields,
+        "catalog_name",
+        "role_name",
+    )
 
     def __init__(
         self, *, catalog_name: str, role_name: str, if_missing: IfMissing = "skip", **kwargs: Any
@@ -180,7 +196,11 @@ class PolarisAssignPrincipalRoleOperator(PolarisManagementBaseOperator):
     :param polaris_conn_id: :ref:`Polaris connection id <howto/connection:polaris>`.
     """
 
-    template_fields: Sequence[str] = ("principal_name", "principal_role_name")
+    template_fields: Sequence[str] = (
+        *PolarisManagementBaseOperator.template_fields,
+        "principal_name",
+        "principal_role_name",
+    )
 
     def __init__(self, *, principal_name: str, principal_role_name: str, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -202,7 +222,11 @@ class PolarisRevokePrincipalRoleOperator(PolarisManagementBaseOperator):
     :return: ``True`` if revoked, ``False`` if it was not assigned.
     """
 
-    template_fields: Sequence[str] = ("principal_name", "principal_role_name")
+    template_fields: Sequence[str] = (
+        *PolarisManagementBaseOperator.template_fields,
+        "principal_name",
+        "principal_role_name",
+    )
 
     def __init__(
         self, *, principal_name: str, principal_role_name: str, if_missing: IfMissing = "skip", **kwargs: Any
@@ -233,6 +257,7 @@ class PolarisAssignCatalogRoleOperator(PolarisManagementBaseOperator):
     """
 
     template_fields: Sequence[str] = (
+        *PolarisManagementBaseOperator.template_fields,
         "principal_role_name",
         "catalog_name",
         "catalog_role_name",
@@ -263,6 +288,7 @@ class PolarisRevokeCatalogRoleOperator(PolarisManagementBaseOperator):
     """
 
     template_fields: Sequence[str] = (
+        *PolarisManagementBaseOperator.template_fields,
         "principal_role_name",
         "catalog_name",
         "catalog_role_name",
@@ -307,7 +333,12 @@ class PolarisGrantPrivilegeOperator(PolarisManagementBaseOperator):
     :param polaris_conn_id: :ref:`Polaris connection id <howto/connection:polaris>`.
     """
 
-    template_fields: Sequence[str] = ("catalog_name", "catalog_role_name", "grants")
+    template_fields: Sequence[str] = (
+        *PolarisManagementBaseOperator.template_fields,
+        "catalog_name",
+        "catalog_role_name",
+        "grants",
+    )
     template_fields_renderers = {"grants": "json"}
 
     def __init__(
@@ -346,7 +377,12 @@ class PolarisRevokePrivilegeOperator(PolarisManagementBaseOperator):
     :param polaris_conn_id: :ref:`Polaris connection id <howto/connection:polaris>`.
     """
 
-    template_fields: Sequence[str] = ("catalog_name", "catalog_role_name", "grants")
+    template_fields: Sequence[str] = (
+        *PolarisManagementBaseOperator.template_fields,
+        "catalog_name",
+        "catalog_role_name",
+        "grants",
+    )
     template_fields_renderers = {"grants": "json"}
 
     def __init__(

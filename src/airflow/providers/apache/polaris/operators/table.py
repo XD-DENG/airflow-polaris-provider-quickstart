@@ -83,6 +83,7 @@ class PolarisCreateTableOperator(PolarisCatalogBaseOperator):
     """
 
     template_fields: Sequence[str] = (
+        *PolarisCatalogBaseOperator.template_fields,
         "namespace",
         "table",
         "schema",
@@ -160,7 +161,12 @@ class PolarisDropTableOperator(PolarisCatalogBaseOperator):
     :return: ``True`` if the table was dropped, ``False`` if it did not exist.
     """
 
-    template_fields: Sequence[str] = ("namespace", "table", "catalog")
+    template_fields: Sequence[str] = (
+        *PolarisCatalogBaseOperator.template_fields,
+        "namespace",
+        "table",
+        "catalog",
+    )
 
     def __init__(
         self,
@@ -205,7 +211,14 @@ class PolarisUpdateTablePropertiesOperator(PolarisCatalogBaseOperator):
         changed and the table's properties afterwards.
     """
 
-    template_fields: Sequence[str] = ("namespace", "table", "updates", "removals", "catalog")
+    template_fields: Sequence[str] = (
+        *PolarisCatalogBaseOperator.template_fields,
+        "namespace",
+        "table",
+        "updates",
+        "removals",
+        "catalog",
+    )
     template_fields_renderers = {"updates": "json", "removals": "json"}
 
     def __init__(
@@ -253,7 +266,13 @@ class PolarisRegisterTableOperator(PolarisCatalogBaseOperator):
         "format_version"}``.
     """
 
-    template_fields: Sequence[str] = ("namespace", "table", "metadata_location", "catalog")
+    template_fields: Sequence[str] = (
+        *PolarisCatalogBaseOperator.template_fields,
+        "namespace",
+        "table",
+        "metadata_location",
+        "catalog",
+    )
 
     def __init__(
         self,
@@ -302,7 +321,14 @@ class PolarisRenameTableOperator(PolarisCatalogBaseOperator):
     :return: ``True`` if the table was renamed, ``False`` if it had already been renamed.
     """
 
-    template_fields: Sequence[str] = ("namespace", "table", "new_table", "new_namespace", "catalog")
+    template_fields: Sequence[str] = (
+        *PolarisCatalogBaseOperator.template_fields,
+        "namespace",
+        "table",
+        "new_table",
+        "new_namespace",
+        "catalog",
+    )
 
     def __init__(
         self,

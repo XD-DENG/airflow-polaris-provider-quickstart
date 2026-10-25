@@ -18,7 +18,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from functools import cached_property, wraps
 from typing import Any
 
@@ -62,6 +62,8 @@ class PolarisBaseOperator(BaseOperator):
 
     :param polaris_conn_id: :ref:`Polaris connection id <howto/connection:polaris>`.
     """
+
+    template_fields: Sequence[str] = ("polaris_conn_id",)
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)

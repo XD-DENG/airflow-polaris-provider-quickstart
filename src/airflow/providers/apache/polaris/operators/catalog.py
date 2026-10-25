@@ -47,7 +47,10 @@ class PolarisCreateCatalogOperator(PolarisManagementBaseOperator):
     :return: The catalog as a dict.
     """
 
-    template_fields: Sequence[str] = ("catalog",)
+    template_fields: Sequence[str] = (
+        *PolarisManagementBaseOperator.template_fields,
+        "catalog",
+    )
     template_fields_renderers = {"catalog": "json"}
 
     def __init__(self, *, catalog: dict[str, Any], if_exists: IfExists = "skip", **kwargs: Any) -> None:
@@ -76,7 +79,12 @@ class PolarisUpdateCatalogOperator(PolarisManagementBaseOperator):
     :return: The updated catalog as a dict.
     """
 
-    template_fields: Sequence[str] = ("catalog_name", "properties", "storage_config_info")
+    template_fields: Sequence[str] = (
+        *PolarisManagementBaseOperator.template_fields,
+        "catalog_name",
+        "properties",
+        "storage_config_info",
+    )
     template_fields_renderers = {"properties": "json", "storage_config_info": "json"}
 
     def __init__(
@@ -118,7 +126,10 @@ class PolarisDeleteCatalogOperator(PolarisManagementBaseOperator):
     :return: ``True`` if the catalog was deleted, ``False`` if it did not exist.
     """
 
-    template_fields: Sequence[str] = ("catalog_name",)
+    template_fields: Sequence[str] = (
+        *PolarisManagementBaseOperator.template_fields,
+        "catalog_name",
+    )
 
     def __init__(self, *, catalog_name: str, if_missing: IfMissing = "skip", **kwargs: Any) -> None:
         super().__init__(**kwargs)

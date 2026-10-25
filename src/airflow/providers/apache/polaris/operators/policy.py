@@ -90,6 +90,7 @@ class PolarisCreatePolicyOperator(PolarisCatalogBaseOperator):
     """
 
     template_fields: Sequence[str] = (
+        *PolarisCatalogBaseOperator.template_fields,
         "namespace",
         "policy_name",
         "policy_type",
@@ -147,7 +148,12 @@ class PolarisDropPolicyOperator(PolarisCatalogBaseOperator):
     :return: ``True`` if dropped, ``False`` if it did not exist.
     """
 
-    template_fields: Sequence[str] = ("namespace", "policy_name", "catalog")
+    template_fields: Sequence[str] = (
+        *PolarisCatalogBaseOperator.template_fields,
+        "namespace",
+        "policy_name",
+        "catalog",
+    )
 
     def __init__(
         self,
@@ -197,6 +203,7 @@ class PolarisAttachPolicyOperator(PolarisCatalogBaseOperator):
     """
 
     template_fields: Sequence[str] = (
+        *PolarisCatalogBaseOperator.template_fields,
         "namespace",
         "policy_name",
         "target",
@@ -245,7 +252,13 @@ class PolarisDetachPolicyOperator(PolarisCatalogBaseOperator):
     :return: ``True`` if detached, ``False`` if it was not attached.
     """
 
-    template_fields: Sequence[str] = ("namespace", "policy_name", "target", "catalog")
+    template_fields: Sequence[str] = (
+        *PolarisCatalogBaseOperator.template_fields,
+        "namespace",
+        "policy_name",
+        "target",
+        "catalog",
+    )
     template_fields_renderers = {"target": "json"}
 
     def __init__(
@@ -299,7 +312,13 @@ class PolarisGetApplicablePoliciesOperator(PolarisCatalogBaseOperator):
     :param polaris_conn_id: :ref:`Polaris connection id <howto/connection:polaris>`.
     """
 
-    template_fields: Sequence[str] = ("catalog", "namespace", "table", "policy_types")
+    template_fields: Sequence[str] = (
+        *PolarisCatalogBaseOperator.template_fields,
+        "catalog",
+        "namespace",
+        "table",
+        "policy_types",
+    )
 
     def __init__(
         self,
@@ -330,7 +349,7 @@ class PolarisGetApplicablePoliciesOperator(PolarisCatalogBaseOperator):
             if types.lstrip().startswith("["):
                 raise PolarisInvalidArgumentError(
                     f"policy_types must be a list, got the string {types[:200]!r}. If it comes from a "
-                    "template, set render_template_as_native_obj=True on the DAG."
+                    "template, set render_template_as_native_obj=True on the Dag."
                 )
             return [types]
         return list(types)

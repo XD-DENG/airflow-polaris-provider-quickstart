@@ -47,7 +47,12 @@ class PolarisCreateNamespaceOperator(PolarisCatalogBaseOperator):
     :return: ``{"namespace": [...], "properties": {...}}``. Polaris adds a ``location`` property.
     """
 
-    template_fields: Sequence[str] = ("namespace", "properties", "catalog")
+    template_fields: Sequence[str] = (
+        *PolarisCatalogBaseOperator.template_fields,
+        "namespace",
+        "properties",
+        "catalog",
+    )
     template_fields_renderers = {"properties": "json"}
 
     def __init__(
@@ -89,7 +94,13 @@ class PolarisUpdateNamespacePropertiesOperator(PolarisCatalogBaseOperator):
     :return: ``{"updated": [...], "removed": [...], "missing": [...]}``: property keys.
     """
 
-    template_fields: Sequence[str] = ("namespace", "updates", "removals", "catalog")
+    template_fields: Sequence[str] = (
+        *PolarisCatalogBaseOperator.template_fields,
+        "namespace",
+        "updates",
+        "removals",
+        "catalog",
+    )
     template_fields_renderers = {"updates": "json", "removals": "json"}
 
     def __init__(
@@ -136,7 +147,7 @@ class PolarisDropNamespaceOperator(PolarisCatalogBaseOperator):
     :return: ``True`` if the namespace was dropped, ``False`` if it did not exist.
     """
 
-    template_fields: Sequence[str] = ("namespace", "catalog")
+    template_fields: Sequence[str] = (*PolarisCatalogBaseOperator.template_fields, "namespace", "catalog")
 
     def __init__(
         self,
