@@ -70,19 +70,23 @@ def conn(create_connection_without_db):
     return _create
 
 
+def _catalog(name: str) -> dict:
+    return {
+        "type": "INTERNAL",
+        "name": name,
+        "properties": {"default-base-location": f"file:///tmp/polaris/{name}"},
+        "storageConfigInfo": {"storageType": "FILE", "allowedLocations": [f"file:///tmp/polaris/{name}"]},
+    }
+
+
 @pytest.fixture
 def catalog_name(conn):
     """A fresh FILE-backed catalog, deleted (with its contents) afterwards."""
     name = f"it_{uuid.uuid4().hex[:8]}"
     hook = PolarisManagementHook(conn())
-    hook.create_catalog(
-        {
-            "type": "INTERNAL",
-            "name": name,
-            "properties": {"default-base-location": f"file:///tmp/polaris/{name}"},
-            "storageConfigInfo": {"storageType": "FILE", "allowedLocations": [f"file:///tmp/polaris/{name}"]},
-        }
-    )
+    hook.create_catalog(_catalog(name))
+    # root's catalog_admin role manages metadata only; tables and policies need content privileges.
+    hook.add_grant(name, "catalog_admin", {"type": "catalog", "privilege": "CATALOG_MANAGE_CONTENT"})
     yield name
     catalog_hook = PolarisCatalogHook(conn(default_catalog=name))
     iceberg = catalog_hook.get_iceberg_catalog()
@@ -119,12 +123,10 @@ def test_static_token(conn):
 
 def test_catalog_lifecycle_is_idempotent(conn, catalog_name):
     hook = PolarisManagementHook(conn())
-    again = hook.create_catalog(
-        {"type": "INTERNAL", "name": catalog_name, "properties": {}}, if_exists="skip"
-    )
+    again = hook.create_catalog(_catalog(catalog_name), if_exists="skip")
     assert again.name == catalog_name
     with pytest.raises(PolarisConflictError):
-        hook.create_catalog({"type": "INTERNAL", "name": catalog_name, "properties": {}})
+        hook.create_catalog(_catalog(catalog_name))
     updated = hook.update_catalog(catalog_name, properties={"owner": "data-eng"})
     assert updated.properties.to_dict()["owner"] == "data-eng"
 

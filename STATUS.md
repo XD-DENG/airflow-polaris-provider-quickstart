@@ -53,10 +53,14 @@ mapping, and `get_iceberg_catalog()` creating namespaces and tables through pyic
 Found and fixed: `common-compat` minimum raised from 1.12.0 to 1.22.0 (`mask_secret` is only exported
 from 1.22.0; the hook failed to import on Airflow 3.3.2's pinned 1.19.0).
 
+Integration tests (`tests/integration`, 8 tests) pass against `apache/polaris:latest` and leave no
+catalogs behind. Two test bugs fixed on the first run: the catalog payload lacked the
+`default-base-location` the SDK model requires, and the fixture catalog now grants
+`CATALOG_MANAGE_CONTENT` to `catalog_admin` (root cannot create tables otherwise). Their compose
+file uses port 8181, like the quickstart; stop one before starting the other.
+
 ## Not verified yet
 
-- [ ] **Integration tests** (`tests/integration`) have not run yet. They need their own compose file
-  (FILE storage enabled), which uses port 8181 like the quickstart; stop one before starting the other.
 - [ ] **Example DAGs** were only parsed and serialized; running them needs the Airflow tree (`tests_common`).
 - [ ] **Docs** were checked with docutils, not a full Sphinx build in the Airflow tree.
 - [ ] **SDK version:** the provider requires `apache-polaris>=1.9.0` (not released yet). Locally,
