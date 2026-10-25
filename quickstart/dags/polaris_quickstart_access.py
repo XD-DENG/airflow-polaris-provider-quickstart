@@ -44,25 +44,25 @@ from airflow.sdk import dag, task
 CATALOG = os.environ.get("POLARIS_QUICKSTART_CATALOG", "quickstart_catalog")
 
 # Every Polaris task authenticates through this Airflow Connection, which holds Polaris's URL,
-# the client ID and secret, and the realm. See it under Admin -> Connections in the Airflow UI;
-# docker-compose.airflow.yml creates it when Airflow starts.
-POLARIS_CONN_ID = "polaris_quickstart"
+# the realm, and the root principal's client ID and secret. See it under Admin -> Connections in
+# the Airflow UI; docker-compose.airflow.yml creates it when Airflow starts.
+ROOT_CONN_ID = "polaris_quickstart_root"
 
 
 @dag(schedule=None, tags=["polaris", "quickstart"])
 def polaris_quickstart_access():
     principal_role = PolarisCreatePrincipalRoleOperator(
-        task_id="create_principal_role", polaris_conn_id=POLARIS_CONN_ID, role_name="analyst_role"
+        task_id="create_principal_role", polaris_conn_id=ROOT_CONN_ID, role_name="analyst_role"
     )
     catalog_role = PolarisCreateCatalogRoleOperator(
         task_id="create_catalog_role",
-        polaris_conn_id=POLARIS_CONN_ID,
+        polaris_conn_id=ROOT_CONN_ID,
         catalog_name=CATALOG,
         role_name="reader",
     )
     grant = PolarisGrantPrivilegeOperator(
         task_id="grant_read_privileges",
-        polaris_conn_id=POLARIS_CONN_ID,
+        polaris_conn_id=ROOT_CONN_ID,
         catalog_name=CATALOG,
         catalog_role_name="reader",
         grants=[
@@ -72,27 +72,27 @@ def polaris_quickstart_access():
     )
     link_roles = PolarisAssignCatalogRoleOperator(
         task_id="assign_catalog_role",
-        polaris_conn_id=POLARIS_CONN_ID,
+        polaris_conn_id=ROOT_CONN_ID,
         principal_role_name="analyst_role",
         catalog_name=CATALOG,
         catalog_role_name="reader",
     )
     principal = PolarisCreatePrincipalOperator(
         task_id="create_principal",
-        polaris_conn_id=POLARIS_CONN_ID,
+        polaris_conn_id=ROOT_CONN_ID,
         principal_name="analyst",
         properties={"team": "analytics"},
     )
     assign = PolarisAssignPrincipalRoleOperator(
         task_id="assign_principal_role",
-        polaris_conn_id=POLARIS_CONN_ID,
+        polaris_conn_id=ROOT_CONN_ID,
         principal_name="analyst",
         principal_role_name="analyst_role",
     )
 
     @task
     def show_access() -> list[dict]:
-        hook = PolarisManagementHook(polaris_conn_id=POLARIS_CONN_ID)
+        hook = PolarisManagementHook(polaris_conn_id=ROOT_CONN_ID)
         grants = [json.loads(g.to_json()) for g in hook.list_grants(CATALOG, "reader")]
         print(f"Catalog role 'reader' in {CATALOG!r} holds: {grants}")
         return grants

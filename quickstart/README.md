@@ -2,7 +2,7 @@
 
 Runs the [Apache Polaris quickstart](https://polaris.apache.org/) (Polaris + RustFS for S3
 storage, with a catalog, principal and roles created for you) plus an Airflow 3.3.2 instance that
-has this provider installed and two ready-to-use connections: `polaris_quickstart` (the `root`
+has this provider installed and two ready-to-use connections: `polaris_quickstart_root` (the `root`
 principal) and `polaris_quickstart_user` (the quickstart's `quickstart_user` principal).
 
 | File | What it is |
@@ -42,11 +42,12 @@ Remove everything: same command with `down -v`.
 
 ## What is pre-configured
 
-**The `polaris_quickstart` connection.** An Airflow Connection stores how to reach and log in to an
+**The `polaris_quickstart_root` connection.** An Airflow Connection stores how to reach and log in to an
 external system; tasks refer to it by its ID. This one holds the quickstart's `root` principal
 (client ID and secret), realm `POLARIS`, `default_catalog=quickstart_catalog`, and reaches Polaris
-at `http://polaris:8181` on the compose network. Every Polaris task in the demo DAGs names it
-explicitly with `polaris_conn_id=POLARIS_CONN_ID`.
+at `http://polaris:8181` on the compose network. Every Polaris task in the `polaris_quickstart_access`
+and `polaris_quickstart_table_maintenance` DAGs names it explicitly with
+`polaris_conn_id=ROOT_CONN_ID`.
 
 It is stored in Airflow's database and listed under **Admin → Connections** in the UI, where you
 can view, edit and test it (**Test** should report "Authenticated and read the config of catalog
@@ -62,7 +63,7 @@ The variables upstream's file uses (`ROOT_CLIENT_ID`, `ROOT_CLIENT_SECRET`, `POL
 `quickstart_user`, the non-admin principal upstream's setup creates. Upstream gives it a random
 secret that is printed once, in the `polaris-setup` service's log, and that Polaris never returns
 again. `start.sh` reads the client ID and secret from that log and passes them to the Airflow
-service, which creates the connection the same way as `polaris_quickstart`. The quickstart's
+service, which creates the connection the same way as `polaris_quickstart_root`. The quickstart's
 Polaris keeps its data in memory, so recreating the Polaris container creates a new
 `quickstart_user` secret; `start.sh` picks it up the next time it runs.
 

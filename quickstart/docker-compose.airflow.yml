@@ -16,8 +16,8 @@
 # under the License.
 
 # Overlay for the Polaris quickstart (docker-compose.yml, a verbatim copy of upstream's file):
-# adds an Airflow instance with this provider installed and a ready-made `polaris_quickstart`
-# connection. Run both files together; see README.md.
+# adds an Airflow instance with this provider installed and a ready-made `polaris_quickstart_root`
+# connection (plus `polaris_quickstart_user` when started with start.sh). Run both files together; see README.md.
 services:
   # Upstream's bucket-setup fails when the bucket already exists, so running `up` again on a
   # stack that is already running (for example to add Airflow to it) would stop at this step.
@@ -39,7 +39,7 @@ services:
     image: airflow-polaris-quickstart:3.3.2
     # Before starting Airflow, create the two Airflow Connections the demo DAGs use, in Airflow's
     # database, so they are listed under Admin -> Connections:
-    #   - `polaris_quickstart`: the quickstart's root principal, realm and catalog (same variables
+    #   - `polaris_quickstart_root`: the quickstart's root principal, realm and catalog (same variables
     #     and defaults as docker-compose.yml).
     #   - `polaris_quickstart_user`: the quickstart's `quickstart_user` principal. Its random secret
     #     is only printed in the polaris-setup log, so start.sh reads it from there and passes it
@@ -56,8 +56,8 @@ services:
       - |
         set -e
         airflow db migrate
-        if ! airflow connections get polaris_quickstart > /dev/null 2>&1; then
-          airflow connections add polaris_quickstart \
+        if ! airflow connections get polaris_quickstart_root > /dev/null 2>&1; then
+          airflow connections add polaris_quickstart_root \
             --conn-type polaris \
             --conn-host http://polaris:8181 \
             --conn-login '${ROOT_CLIENT_ID:-root}' \
