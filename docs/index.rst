@@ -65,10 +65,17 @@ log or store them).
 .. toctree::
     :hidden:
     :maxdepth: 1
+    :caption: System tests
+
+    System Tests <_api/tests/system/apache/polaris/index>
+
+.. toctree::
+    :hidden:
+    :maxdepth: 1
     :caption: Resources
 
     Python API <_api/airflow/providers/apache/polaris/index>
-    Example DAGs <https://github.com/apache/airflow/tree/providers-apache-polaris/0.1.0/providers/apache/polaris/tests/system/apache/polaris>
+    Example Dags <https://github.com/apache/airflow/tree/providers-apache-polaris/|version|/providers/apache/polaris/tests/system/apache/polaris>
     PyPI Repository <https://pypi.org/project/apache-airflow-providers-apache-polaris/>
     Installing from sources <installing-providers-from-sources>
 
