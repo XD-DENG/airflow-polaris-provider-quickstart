@@ -137,6 +137,14 @@ class TestGetApplicablePolicies:
         result = PolarisGetApplicablePoliciesOperator(task_id="t", enabled_only=False).execute({})
         assert [p["name"] for p in result] == ["expiry", "compact"]
 
+    def test_enabled_only_keeps_policies_without_an_enable_key(self, catalog_hook):
+        catalog_hook.get_applicable_policies.return_value = [
+            _policy("custom", "acme.retention", {"days": 30}),
+            COMPACT_OFF,
+        ]
+        result = PolarisGetApplicablePoliciesOperator(task_id="t").execute({})
+        assert [p["name"] for p in result] == ["custom"]
+
     def test_one_type_is_filtered_server_side(self, catalog_hook):
         catalog_hook.get_applicable_policies.return_value = [EXPIRY]
         PolarisGetApplicablePoliciesOperator(task_id="t", policy_types=["system.snapshot-expiry"]).execute({})

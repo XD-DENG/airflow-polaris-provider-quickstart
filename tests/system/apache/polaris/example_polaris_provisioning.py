@@ -29,6 +29,7 @@ import os
 from airflow.providers.apache.polaris.operators.catalog import (
     PolarisCreateCatalogOperator,
     PolarisDeleteCatalogOperator,
+    PolarisUpdateCatalogOperator,
 )
 from airflow.providers.apache.polaris.operators.principal import (
     PolarisCreatePrincipalOperator,
@@ -42,6 +43,9 @@ from airflow.providers.apache.polaris.operators.rbac import (
     PolarisDeleteCatalogRoleOperator,
     PolarisDeletePrincipalRoleOperator,
     PolarisGrantPrivilegeOperator,
+    PolarisRevokeCatalogRoleOperator,
+    PolarisRevokePrincipalRoleOperator,
+    PolarisRevokePrivilegeOperator,
 )
 from airflow.providers.common.compat.sdk import DAG, TriggerRule
 
@@ -68,6 +72,12 @@ with DAG(
         },
     )
     # [END howto_operator_polaris_create_catalog]
+
+    # [START howto_operator_polaris_update_catalog]
+    update_catalog = PolarisUpdateCatalogOperator(
+        task_id="update_catalog", catalog_name=CATALOG, properties={"owner": "sales"}
+    )
+    # [END howto_operator_polaris_update_catalog]
 
     # [START howto_operator_polaris_create_principal]
     create_principal = PolarisCreatePrincipalOperator(
@@ -110,6 +120,27 @@ with DAG(
     )
     # [END howto_operator_polaris_grant]
 
+    # [START howto_operator_polaris_revoke]
+    revoke_privilege = PolarisRevokePrivilegeOperator(
+        task_id="revoke_privilege",
+        catalog_name=CATALOG,
+        catalog_role_name="writer",
+        grants=[{"type": "catalog", "privilege": "NAMESPACE_CREATE"}],
+    )
+    revoke_catalog_role = PolarisRevokeCatalogRoleOperator(
+        task_id="revoke_catalog_role",
+        principal_role_name=f"sales_etl_role_{ENV_ID}",
+        catalog_name=CATALOG,
+        catalog_role_name="writer",
+    )
+    revoke_principal_role = PolarisRevokePrincipalRoleOperator(
+        task_id="revoke_principal_role",
+        principal_name=f"sales_etl_{ENV_ID}",
+        principal_role_name=f"sales_etl_role_{ENV_ID}",
+    )
+    # [END howto_operator_polaris_revoke]
+
+    # [START howto_operator_polaris_teardown]
     delete_catalog_role = PolarisDeleteCatalogRoleOperator(
         task_id="delete_catalog_role",
         catalog_name=CATALOG,
@@ -129,11 +160,13 @@ with DAG(
     delete_catalog = PolarisDeleteCatalogOperator(
         task_id="delete_catalog", catalog_name=CATALOG, trigger_rule=TriggerRule.ALL_DONE
     )
+    # [END howto_operator_polaris_teardown]
 
-    create_catalog >> create_catalog_role
+    create_catalog >> update_catalog >> create_catalog_role
     create_principal >> create_principal_role >> assign_principal_role
     [create_catalog_role, assign_principal_role] >> assign_catalog_role >> grant
-    grant >> [delete_catalog_role, delete_principal_role, delete_principal] >> delete_catalog
+    grant >> revoke_privilege >> revoke_catalog_role >> revoke_principal_role
+    revoke_principal_role >> [delete_catalog_role, delete_principal_role, delete_principal] >> delete_catalog
 
     from tests_common.test_utils.watcher import watcher
 

@@ -95,6 +95,12 @@ def test_rbac(conn, catalog_name):
         )
         assert hook.revoke_principal_role(principal, principal_role) is True
         assert hook.revoke_principal_role(principal, principal_role, if_missing="skip") is False
+        assert principal_role in [r.name for r in hook.list_principal_roles()]
+        assert catalog_role in [r.name for r in hook.list_catalog_roles(catalog_name)]
+        assert principal in [p.name for p in hook.list_principals()]
+        assert hook.delete_catalog_role(catalog_name, catalog_role) is True
+        assert hook.delete_principal_role(principal_role) is True
+        assert hook.delete_principal(principal) is True
     finally:
         hook.revoke_catalog_role(principal_role, catalog_name, catalog_role, if_missing="skip")
         hook.delete_catalog_role(catalog_name, catalog_role, if_missing="skip")

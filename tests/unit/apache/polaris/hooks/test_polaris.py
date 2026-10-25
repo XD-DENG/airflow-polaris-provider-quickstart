@@ -17,12 +17,15 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import ClassVar
 from unittest import mock
 
 import pytest
+import requests
 import urllib3
 from apache_polaris.sdk.management import Catalog
 
@@ -183,7 +186,7 @@ class TestConnectionConfig:
 class TestTokens:
     def test_internal_token_request(self, fake_polaris, polaris_conn):
         hook = PolarisHook(polaris_conn(realm="PROD", scope="PRINCIPAL_ROLE:etl"))
-        with mock.patch(f"{HOOK_MODULE}.mask_secret") as mask:
+        with mock.patch(f"{HOOK_MODULE}.mask_secret", autospec=True) as mask:
             assert hook.get_token() == "tok-1"
         mask.assert_called_once_with("tok-1")
         (request,) = fake_polaris.calls("POST", TOKEN_PATH)
@@ -415,6 +418,76 @@ class TestCall:
             PolarisHook(polaris_conn()).call(unreachable)
         assert info.value.retryable
 
+    @pytest.mark.parametrize(
+        ("body", "message"),
+        [
+            (b"<html>502 Bad Gateway</html>", "<html>502 Bad Gateway</html>"),  # from a proxy
+            (b"[]", "Bad Gateway"),  # JSON, but not an error object: falls back to the reason
+            ({"message": "flat error", "type": "T"}, "flat error"),
+        ],
+    )
+    def test_error_bodies_that_are_not_iceberg_errors(self, fake_polaris, polaris_conn, body, message):
+        fake_polaris.route("GET", f"{MGMT}/catalogs/c1", (502, body))
+        with pytest.raises(PolarisApiError, match="HTTP 502") as info:
+            PolarisManagementHook(polaris_conn()).get_catalog("c1")
+        assert message in str(info.value)
+        assert info.value.retryable is True
+
+    def test_slow_api_call_times_out_and_is_retryable(self, fake_polaris, polaris_conn):
+        def slow(_request):
+            time.sleep(0.5)
+            return 200, {"catalogs": []}
+
+        fake_polaris.route("GET", f"{MGMT}/catalogs", slow)
+        with pytest.raises(PolarisRequestError) as info:
+            PolarisManagementHook(polaris_conn(timeout=0.1)).list_catalogs()
+        assert info.value.retryable is True
+
+    def test_slow_token_endpoint_times_out_and_is_retryable(self, fake_polaris, polaris_conn):
+        def slow(request):
+            time.sleep(0.5)
+            return fake_polaris.token_responder(request)
+
+        fake_polaris.route("POST", TOKEN_PATH, slow)
+        with pytest.raises(PolarisAuthenticationError, match="failed") as info:
+            PolarisHook(polaris_conn(timeout=0.1)).get_token()
+        assert info.value.retryable is True
+
+    def test_concurrent_get_token_fetches_once(self, fake_polaris, polaris_conn):
+        def slow(request):
+            time.sleep(0.2)
+            return fake_polaris.token_responder(request)
+
+        fake_polaris.route("POST", TOKEN_PATH, slow)
+        hook = PolarisHook(polaris_conn())
+        hook.config  # resolve the connection before the threads start
+        with ThreadPoolExecutor(max_workers=5) as pool:
+            tokens = list(pool.map(lambda _: hook.get_token(), range(5)))
+        assert tokens == ["tok-1"] * 5
+        assert len(fake_polaris.calls("POST", TOKEN_PATH)) == 1
+
+    @pytest.mark.parametrize(
+        ("verify", "verify_ssl", "ca_cert"),
+        [("true", True, None), ("false", False, None), ("/etc/ca.pem", True, "/etc/ca.pem")],
+    )
+    def test_tls_settings_reach_the_sdk_clients(self, polaris_conn, verify, verify_ssl, ca_cert):
+        hook = PolarisHook(polaris_conn(verify=verify))
+        for client in (hook._management_client, hook._catalog_client):
+            assert client.configuration.verify_ssl is verify_ssl
+            assert client.configuration.ssl_ca_cert == ca_cert
+
+    @pytest.mark.parametrize(("verify", "expected"), [("false", False), ("/etc/ca.pem", "/etc/ca.pem")])
+    def test_tls_settings_and_timeout_reach_the_token_request(
+        self, fake_polaris, polaris_conn, verify, expected
+    ):
+        hook = PolarisHook(polaris_conn(verify=verify, timeout=7))
+        with mock.patch(f"{HOOK_MODULE}.requests.post", autospec=True, side_effect=requests.post) as post:
+            # A CA path that does not exist fails the real request; only the arguments matter here.
+            with contextlib.suppress(PolarisAuthenticationError):
+                hook.get_token()
+        assert post.call_args.kwargs["verify"] == expected
+        assert post.call_args.kwargs["timeout"] == 7.0
+
     def test_get_conn_returns_management_api(self, polaris_conn):
         hook = PolarisHook(polaris_conn())
         assert hook.get_conn() is hook.management_api
@@ -634,7 +707,7 @@ class TestManagementHook:
                 },
             ),
         )
-        with mock.patch(f"{HOOK_MODULE}.mask_secret") as mask:
+        with mock.patch(f"{HOOK_MODULE}.mask_secret", autospec=True) as mask:
             principal = PolarisManagementHook(polaris_conn()).create_principal(
                 "etl", credential_rotation_required=True
             )
@@ -708,6 +781,33 @@ class TestManagementHook:
         revoke = fake_polaris.calls("POST", grants)[0]
         assert revoke.json == {"grant": grant}
         assert revoke.query == {"cascade": ["true"]}
+
+    @pytest.mark.parametrize(
+        ("call", "method", "path", "response", "expected"),
+        [
+            (lambda h: h.list_principals(), "GET", "/principals", {"principals": []}, []),
+            (lambda h: h.get_principal("etl"), "GET", "/principals/etl", {"name": "etl"}, "etl"),
+            (lambda h: h.delete_principal("etl"), "DELETE", "/principals/etl", None, True),
+            (lambda h: h.list_principal_roles(), "GET", "/principal-roles", {"roles": []}, []),
+            (lambda h: h.delete_principal_role("r"), "DELETE", "/principal-roles/r", None, True),
+            (lambda h: h.list_catalog_roles("c1"), "GET", "/catalogs/c1/catalog-roles", {"roles": []}, []),
+            (
+                lambda h: h.delete_catalog_role("c1", "r"),
+                "DELETE",
+                "/catalogs/c1/catalog-roles/r",
+                None,
+                True,
+            ),
+            (lambda h: h.list_catalogs(), "GET", "/catalogs", {"catalogs": []}, []),
+        ],
+    )
+    def test_management_wrappers_call_the_right_endpoint(
+        self, fake_polaris, polaris_conn, call, method, path, response, expected
+    ):
+        fake_polaris.route(method, f"{MGMT}{path}", (200 if response else 204, response))
+        result = call(PolarisManagementHook(polaris_conn()))
+        assert (result.name if expected == "etl" else result) == expected
+        assert len(fake_polaris.calls(method, f"{MGMT}{path}")) == 1
 
     @pytest.mark.parametrize(
         ("grant", "match"),
@@ -1592,7 +1692,7 @@ class TestIcebergCatalog:
 
     def test_get_iceberg_catalog_builds_rest_catalog(self, polaris_conn):
         pytest.importorskip("pyiceberg")
-        with mock.patch("pyiceberg.catalog.rest.RestCatalog") as rest_catalog:
+        with mock.patch("pyiceberg.catalog.rest.RestCatalog", autospec=True) as rest_catalog:
             PolarisCatalogHook(polaris_conn()).get_iceberg_catalog("c1", **{"s3.region": "eu-west-1"})
         name, kwargs = rest_catalog.call_args.args[0], rest_catalog.call_args.kwargs
         assert name == "polaris-polaris_test"

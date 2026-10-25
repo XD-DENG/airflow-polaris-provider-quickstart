@@ -1191,10 +1191,7 @@ class PolarisCatalogHook(PolarisHook):
 
         def request(**request_kwargs: Any) -> dict[str, Any]:
             response = method(*args, **request_kwargs)
-            try:
-                body = response.data.decode("utf-8")
-            finally:
-                response.release_conn()
+            body = response.data.decode("utf-8")  # reading the whole body returns the connection
             if not 200 <= response.status <= 299:
                 raise CatalogApiException(status=response.status, reason=response.reason, body=body)
             return json.loads(body) if body else {}
