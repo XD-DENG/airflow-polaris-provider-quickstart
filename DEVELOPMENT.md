@@ -51,7 +51,7 @@ Not copied into the Airflow tree (Airflow has its own equivalents):
 
 | File | Airflow equivalent |
 |---|---|
-| `DEVELOPMENT.md`, `ruff.toml` (copied from Airflow's root config), `mypy.ini`, `pytest.ini`, `.gitignore` | Root config and contributing docs |
+| `DEVELOPMENT.md`, `STATUS.md`, `ruff.toml` (copied from Airflow's root config), `mypy.ini`, `pytest.ini`, `.gitignore` | Root config and contributing docs |
 | `dev/generate_provider_info.py` | Breeze / prek `update-providers-dependencies` |
 | `dev/overrides.txt` | Not needed once `apache-polaris` 1.9.0 is released |
 | `tests/standalone_fixtures.py` (and the fallback in `tests/conftest.py`) | `tests_common.pytest_plugin` |

@@ -1,0 +1,57 @@
+# Implementation status
+
+Tracks where the provider stands against the proposal and design docs. These live in
+`~/Desktop/airflow-polaris-provider/`: the Proposal, the TODO and the Connection Design.
+Standalone-only file; not copied into the Airflow tree.
+
+Last updated: 2026-10-20 (`main` @ `8b2733d`).
+
+## Done (Phase 1)
+
+| Area | What | Commit |
+|---|---|---|
+| Scaffold | Layout matching `providers/apache/polaris/`, `provider.yaml` (incubation, `polaris` connection with `conn-fields`), `pyproject.toml` from the provider template, README, docs boilerplate, standalone tooling | `8ca3bfc` |
+| Hooks | `PolarisHook` (auth types `internal`/`oidc`/`token`, token cache + refresh + one retry on 401, realm header, TLS, translated errors, `test_connection`, `get_iceberg_rest_properties()` for Spark/Trino); `PolarisManagementHook` (catalogs, principals, roles, assignments, grants); `PolarisCatalogHook` (namespaces/tables, policies, notifications, pyiceberg catalog) | `9e3dfff` |
+| Operators | 20 idempotent operators for catalogs, principals, RBAC and policies, incl. `PolarisGetApplicablePoliciesOperator(per_table=True)` | `a440ff3` |
+| Tests | Unit tests run the real SDK against an in-process fake Polaris; DAG serialization of every operator; integration tests + docker-compose for a real Polaris; two example DAGs written as system tests | `a440ff3`, `d116db0` |
+| Docs | `connections.rst` (auth, fields, troubleshooting), `operators/polaris.rst` (how-to with included snippets), `index.rst` | `8b2733d` |
+
+Checks at last update: 113 unit tests pass, 96% coverage; ruff (Airflow's root config), mypy and
+the `provider.yaml` schema / `get_provider_info.py` check are clean.
+
+## Differences from the proposal
+
+| Proposal | Implementation | Why |
+|---|---|---|
+| Generic-table operators | Not included | Decided: generic tables are beta in Polaris |
+| `PolarisRotatePrincipalCredentialsOperator` | Not included | Decided: no secret hand-off, so a rotate would leave a new secret nobody can read and lock clients out |
+| `PolarisCreatePrincipalOperator` | Returns no credentials; secret masked and discarded | Same decision; docs say how to get credentials out of band |
+| `PolarisAssignRoleOperator` | Split into `PolarisAssignPrincipalRoleOperator` and `PolarisAssignCatalogRoleOperator` | The two RBAC levels take different arguments |
+| (not listed) | Added `Delete…`/`Revoke…` operators and `PolarisDropPolicyOperator` | Teardown for provisioning (use case U2) |
+
+The Proposal and TODO still list the rotate operator and the single assign operator; they need syncing.
+
+## Findings during implementation
+
+- pyiceberg's newer `auth: oauth2` block requests tokens without the catalog session's headers,
+  so the realm header would not reach Polaris's token endpoint (wrong realm for non-default
+  realms). `internal` connections therefore use pyiceberg's legacy `credential` flow.
+  Connection Design §4.5 is corrected.
+- Fixed before committing: the connection config's `repr` printed the client secret; Airflow's
+  lint forbids `assert` in source; the example DAG's teardown ran in parallel with the mapped
+  maintenance tasks.
+
+## Not verified yet
+
+- [ ] **Integration tests** have never run against a real Polaris (Docker daemon was down).
+  Run them as in `DEVELOPMENT.md` and expect some fixes on the first run.
+- [ ] **Example DAGs** were only parsed and serialized; running them needs the Airflow tree (`tests_common`).
+- [ ] **Docs** were checked with docutils, not a full Sphinx build in the Airflow tree.
+- [ ] **SDK version:** the provider requires `apache-polaris>=1.9.0` (not released yet). Locally,
+  `dev/overrides.txt` installs 1.8.0 as a stand-in for the upstream dependency fix.
+
+## Open items
+
+- [ ] Integration logo for `provider.yaml`, sourced from the Polaris project.
+- [ ] Sync the Proposal and TODO with the differences above.
+- [ ] Phase 2: maintenance helpers (`to_spark_sql`, `to_trino_sql`, Proposal §5.4.1) and the access-as-code operator.
