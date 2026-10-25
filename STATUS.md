@@ -16,9 +16,10 @@ Last updated: 2026-10-22.
 | Tests | Unit tests run the real SDK against an in-process fake Polaris; DAG serialization of every operator; integration tests + docker-compose for a real Polaris; two example DAGs written as system tests | `a440ff3`, `d116db0` |
 | Quickstart | `quickstart/`: upstream Polaris quickstart (verbatim) + overlay adding Airflow 3.3.2 with this provider, `polaris_quickstart_root` and `polaris_quickstart_user` connections (named explicitly in the DAGs; `start.sh` reads `quickstart_user`'s credentials from the setup log) and four demo DAGs (RBAC provisioning; policy-driven maintenance plan; what `quickstart_user` can and cannot do) | `1918c26`; compat fix `fb353fc` |
 | Fail fast | Operators fail without retries on errors a retry cannot fix (connection config, rejected credentials, 403, 400, 404); transient errors keep Airflow's retries. `PolarisError.retryable` exposes the classification to hook users | `ccc0662` |
+| Namespaces and tables | 8 operators (`operators/namespace.py`, `operators/table.py`): create / update properties / drop namespaces; create / drop (`purge=False` by default) / update properties / register / rename tables. Definitions in Iceberg REST JSON; no storage credentials requested or returned. Scope decided with Polaris PMC members: the provider manages everything a Polaris catalog defines; table data stays with pyiceberg and engines | see git log |
 | Docs | `connections.rst` (auth, fields, troubleshooting), `operators/polaris.rst` (how-to with included snippets), `index.rst` | `8b2733d` |
 
-Checks at last update: 183 unit tests, 8 integration tests and both system tests pass, 96% coverage; ruff (Airflow's root config), mypy and
+Checks at last update: 232 unit tests, 11 integration tests and 3 system tests pass, 96% coverage; ruff (Airflow's root config), mypy and
 the `provider.yaml` schema / `get_provider_info.py` check are clean.
 
 ## Differences from the proposal
@@ -79,6 +80,18 @@ standalone shim in `dev/shims`), integration tests split by module and gated by
 `apache/polaris:1.8.0`, and self-contained system tests (the policies example now creates and
 removes its own catalog and table; both examples use `ALL_DONE` teardowns, since Airflow rejects
 `as_teardown` setups followed by the `watcher`). Convention fixes in `src/` and docs are still open.
+
+## Upstream findings (namespaces and tables, 2026-10-23)
+
+Worth reporting to Polaris:
+
+- **SDK drops `spec-id` and `order-id`** when serializing `CreateTableRequest` (the Iceberg OpenAPI
+  spec marks them read-only), but Polaris's parser requires them: partitioned or sorted tables
+  fail with a bare HTTP 400. The hook sends these two fields verbatim and fills in 0 / 1.
+- **SDK cannot deserialize `TableUpdate` / `TableRequirement` from dicts** (subtype fields are
+  lost); the hook builds the concrete models instead.
+- **Polaris (1.8) answers 409 "Concurrent modification"** to a namespace properties request that
+  both sets and removes keys, after applying only the updates. The hook sends two requests.
 
 ## Not verified yet
 

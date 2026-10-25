@@ -39,10 +39,25 @@ from apache_polaris.sdk.catalog.api.catalog_api import CatalogAPI
 from apache_polaris.sdk.catalog.api.policy_api import PolicyAPI
 from apache_polaris.sdk.catalog.exceptions import ApiException as CatalogApiException
 from apache_polaris.sdk.catalog.models.attach_policy_request import AttachPolicyRequest
+from apache_polaris.sdk.catalog.models.commit_table_request import CommitTableRequest
+from apache_polaris.sdk.catalog.models.create_namespace_request import CreateNamespaceRequest
 from apache_polaris.sdk.catalog.models.create_policy_request import CreatePolicyRequest
+from apache_polaris.sdk.catalog.models.create_table_request import CreateTableRequest
 from apache_polaris.sdk.catalog.models.detach_policy_request import DetachPolicyRequest
 from apache_polaris.sdk.catalog.models.notification_request import NotificationRequest
 from apache_polaris.sdk.catalog.models.policy_attachment_target import PolicyAttachmentTarget
+from apache_polaris.sdk.catalog.models.register_table_request import RegisterTableRequest
+from apache_polaris.sdk.catalog.models.remove_properties_update import RemovePropertiesUpdate
+from apache_polaris.sdk.catalog.models.rename_table_request import RenameTableRequest
+from apache_polaris.sdk.catalog.models.set_properties_update import SetPropertiesUpdate
+from apache_polaris.sdk.catalog.models.table_identifier import TableIdentifier
+from apache_polaris.sdk.catalog.models.table_update import TableUpdate
+from apache_polaris.sdk.catalog.models.update_namespace_properties_request import (
+    UpdateNamespacePropertiesRequest,
+)
+from apache_polaris.sdk.catalog.models.update_namespace_properties_response import (
+    UpdateNamespacePropertiesResponse,
+)
 from apache_polaris.sdk.catalog.models.update_policy_request import UpdatePolicyRequest
 from apache_polaris.sdk.management import (
     AddGrantRequest,
@@ -65,6 +80,7 @@ from apache_polaris.sdk.management import (
     UpdateCatalogRequest,
 )
 from apache_polaris.sdk.management.exceptions import ApiException as ManagementApiException
+from pydantic import PrivateAttr
 
 from airflow.providers.apache.polaris.exceptions import (
     PolarisApiError,
@@ -84,9 +100,9 @@ if TYPE_CHECKING:
 
     from apache_polaris.sdk.catalog.models.applicable_policy import ApplicablePolicy
     from apache_polaris.sdk.catalog.models.load_policy_response import LoadPolicyResponse
+    from apache_polaris.sdk.catalog.models.load_table_result import LoadTableResult
     from apache_polaris.sdk.catalog.models.policy import Policy
     from apache_polaris.sdk.catalog.models.policy_identifier import PolicyIdentifier
-    from apache_polaris.sdk.catalog.models.table_identifier import TableIdentifier
     from apache_polaris.sdk.management import PrincipalWithCredentials
     from pyiceberg.catalog.rest import RestCatalog
 
@@ -200,6 +216,39 @@ def _json_equal(new: str | None, current: str | None) -> bool:
         return new_value == json.loads(current)
     except ValueError:
         return False
+
+
+def _json_object(name: str, value: Any) -> dict[str, Any]:
+    """Check that ``value`` is a JSON object (dict), with a hint for templates rendered as text."""
+    if isinstance(value, dict):
+        return value
+    hint = (
+        " If it comes from a template, set render_template_as_native_obj=True on the Dag."
+        if isinstance(value, str)
+        else ""
+    )
+    raise PolarisInvalidArgumentError(f"{name} must be a dict, got {type(value).__name__}.{hint}")
+
+
+class _CreateTableRequest(CreateTableRequest):
+    """
+    A ``CreateTableRequest`` that sends its partition spec and sort order exactly as given.
+
+    The SDK drops ``spec-id`` and ``order-id`` when it serializes requests, because the Iceberg
+    REST OpenAPI spec marks them read-only; Polaris's parser requires them and answers a bare
+    HTTP 400 without them.
+    """
+
+    _verbatim: dict[str, Any] = PrivateAttr(default_factory=dict)
+
+    @classmethod
+    def from_body(cls, body: dict[str, Any]) -> _CreateTableRequest:
+        request = cast("_CreateTableRequest", cls.from_dict(body))
+        request._verbatim = {key: body[key] for key in ("partition-spec", "write-order") if key in body}
+        return request
+
+    def to_dict(self) -> dict[str, Any]:
+        return {**super().to_dict(), **self._verbatim}
 
 
 def _action(method: Callable[..., Any]) -> str:
@@ -1046,11 +1095,11 @@ class PolarisManagementHook(PolarisHook):
 
 class PolarisCatalogHook(PolarisHook):
     """
-    Helpers for Polaris-only catalog APIs (policies, notifications), plus engine configuration.
+    Manage what a Polaris catalog defines: namespaces, tables, policies and notifications.
 
-    The Iceberg REST data plane (tables, snapshots, scans) belongs to the Iceberg provider and
-    pyiceberg; :meth:`get_iceberg_catalog` returns a pyiceberg catalog configured with this
-    connection's auth, realm and TLS settings.
+    Table methods manage table definitions (create, drop, register, rename, properties). Reading
+    and writing table data is left to pyiceberg and the engines: :meth:`get_iceberg_catalog`
+    returns a pyiceberg catalog configured with this connection's auth, realm and TLS settings.
 
     Namespaces are given as ``"a.b"`` or ``["a", "b"]`` (use the list form for names with dots).
 
@@ -1082,14 +1131,282 @@ class PolarisCatalogHook(PolarisHook):
             self.iceberg_catalog_api.list_tables, *self._scope(namespace, catalog), items="identifiers"
         )
 
+    def namespace_exists(self, namespace: str | Sequence[str], catalog: str | None = None) -> bool:
+        """Return whether a namespace exists."""
+        try:
+            self.call(self.iceberg_catalog_api.namespace_exists, *self._scope(namespace, catalog))
+        except PolarisNotFoundError:
+            return False
+        return True
+
+    def get_namespace_properties(
+        self, namespace: str | Sequence[str], catalog: str | None = None
+    ) -> dict[str, str]:
+        """Return a namespace's properties (Polaris adds ``location``)."""
+        response = self.call(
+            self.iceberg_catalog_api.load_namespace_metadata, *self._scope(namespace, catalog)
+        )
+        return dict(response.properties or {})
+
+    def create_namespace(
+        self,
+        namespace: str | Sequence[str],
+        properties: dict[str, str] | None = None,
+        catalog: str | None = None,
+        if_exists: IfExists = "fail",
+    ) -> dict[str, str]:
+        """
+        Create a namespace and return its properties.
+
+        :param namespace: ``"a.b"`` or ``["a", "b"]``; the parent must exist.
+        :param if_exists: ``"skip"`` returns the existing namespace's properties instead of
+            failing. They are not compared with or updated to ``properties``.
+        """
+        parts, prefix = namespace_parts(namespace), self.resolve_catalog(catalog)
+        request = CreateNamespaceRequest(namespace=parts, properties=properties)
+        return self._create_or_get(
+            if_exists,
+            f"Namespace {'.'.join(parts)!r}",
+            lambda: dict(
+                self.call(self.iceberg_catalog_api.create_namespace, prefix, request).properties or {}
+            ),
+            lambda: self.get_namespace_properties(parts, catalog),
+        )
+
+    def update_namespace_properties(
+        self,
+        namespace: str | Sequence[str],
+        updates: dict[str, str] | None = None,
+        removals: list[str] | None = None,
+        catalog: str | None = None,
+    ) -> UpdateNamespacePropertiesResponse:
+        """
+        Set and/or remove namespace properties; returns the keys updated, removed and missing.
+
+        Removing a key that does not exist is not an error (it is reported as missing).
+        """
+        prefix, encoded = self._scope(namespace, catalog)
+        result = UpdateNamespacePropertiesResponse(updated=[], removed=[], missing=[])
+        # Polaris (1.8) answers 409 "Concurrent modification" when one request both sets and removes
+        # properties, after applying only the updates; separate requests behave correctly.
+        for request in (
+            UpdateNamespacePropertiesRequest(updates=updates) if updates else None,
+            UpdateNamespacePropertiesRequest(removals=removals) if removals else None,
+        ):
+            if request is None:
+                continue
+            response = self.call(self.iceberg_catalog_api.update_properties, prefix, encoded, request)
+            result.updated += response.updated or []
+            result.removed += response.removed or []
+            result.missing = (result.missing or []) + (response.missing or [])
+        return result
+
+    def drop_namespace(
+        self, namespace: str | Sequence[str], catalog: str | None = None, if_missing: IfMissing = "fail"
+    ) -> bool:
+        """
+        Drop an empty namespace.
+
+        Polaris refuses to drop a namespace that still contains tables, views, namespaces or
+        policies (a non-retryable :class:`PolarisConflictError`).
+
+        :return: ``True`` if dropped, ``False`` if it was missing and ``if_missing="skip"``.
+        """
+        return self._skip_missing(
+            if_missing, self.iceberg_catalog_api.drop_namespace, *self._scope(namespace, catalog)
+        )
+
+    def table_exists(self, namespace: str | Sequence[str], table: str, catalog: str | None = None) -> bool:
+        """Return whether a table exists."""
+        try:
+            self.call(self.iceberg_catalog_api.table_exists, *self._scope(namespace, catalog), table)
+        except PolarisNotFoundError:
+            return False
+        return True
+
+    def load_table(
+        self, namespace: str | Sequence[str], table: str, catalog: str | None = None
+    ) -> LoadTableResult:
+        """
+        Return a table's metadata, without vending storage credentials.
+
+        Only snapshots referenced by branches and tags are loaded, to keep the response small.
+        """
+        return self.call(
+            self.iceberg_catalog_api.load_table, *self._scope(namespace, catalog), table, snapshots="refs"
+        )
+
     def get_table_location(
         self, namespace: str | Sequence[str], table: str, catalog: str | None = None
     ) -> str | None:
         """Return a table's base location, without vending storage credentials."""
-        result = self.call(
-            self.iceberg_catalog_api.load_table, *self._scope(namespace, catalog), table, snapshots="refs"
-        )
+        result = self.load_table(namespace, table, catalog)
         return result.metadata.location if result.metadata else None
+
+    def create_table(
+        self,
+        namespace: str | Sequence[str],
+        table: str,
+        schema: dict[str, Any],
+        partition_spec: dict[str, Any] | None = None,
+        sort_order: dict[str, Any] | None = None,
+        location: str | None = None,
+        properties: dict[str, str] | None = None,
+        catalog: str | None = None,
+        if_exists: IfExists = "fail",
+    ) -> LoadTableResult:
+        """
+        Create an Iceberg table. Its definition uses the Iceberg REST spec's JSON shapes.
+
+        Storage credentials are not requested: creating a table needs none.
+
+        :param schema: e.g. ``{"type": "struct", "fields": [{"id": 1, "name": "id", "type": "long",
+            "required": False}]}``.
+        :param partition_spec: e.g. ``{"fields": [{"source-id": 1, "field-id": 1000, "name":
+            "id_bucket", "transform": "bucket[16]"}]}``. Omit for an unpartitioned table.
+            ``spec-id`` defaults to 0.
+        :param sort_order: The table's write order, e.g. ``{"fields": [{"source-id": 1,
+            "transform": "identity", "direction": "asc", "null-order": "nulls-first"}]}``.
+            ``order-id`` defaults to 1 (0 for an order without fields, i.e. unsorted).
+        :param location: Base location; defaults to one derived from the namespace's.
+        :param if_exists: ``"skip"`` returns the existing table instead of failing. Its definition
+            is not compared with or updated to the one given.
+        """
+        body: dict[str, Any] = {"name": table, "schema": _json_object("schema", schema)}
+        if partition_spec is not None:
+            body["partition-spec"] = {"spec-id": 0, **_json_object("partition_spec", partition_spec)}
+        if sort_order is not None:
+            sort_order = _json_object("sort_order", sort_order)
+            body["write-order"] = {"order-id": 1 if sort_order.get("fields") else 0, **sort_order}
+        if location is not None:
+            body["location"] = location
+        if properties is not None:
+            body["properties"] = _json_object("properties", properties)
+        request = _CreateTableRequest.from_body(body)
+        prefix, encoded = self._scope(namespace, catalog)
+        return self._create_or_get(
+            if_exists,
+            f"Table {table!r}",
+            lambda: self.call(self.iceberg_catalog_api.create_table, prefix, encoded, request),
+            lambda: self.load_table(namespace, table, catalog),
+        )
+
+    def drop_table(
+        self,
+        namespace: str | Sequence[str],
+        table: str,
+        purge: bool = False,
+        catalog: str | None = None,
+        if_missing: IfMissing = "fail",
+    ) -> bool:
+        """
+        Drop a table.
+
+        :param purge: Also delete the table's data and metadata files. Irreversible; Polaris
+            refuses it unless ``DROP_WITH_PURGE_ENABLED`` is set for the catalog.
+        :return: ``True`` if dropped, ``False`` if it was missing and ``if_missing="skip"``.
+        """
+        return self._skip_missing(
+            if_missing,
+            self.iceberg_catalog_api.drop_table,
+            *self._scope(namespace, catalog),
+            table,
+            purge_requested=purge,
+        )
+
+    def update_table_properties(
+        self,
+        namespace: str | Sequence[str],
+        table: str,
+        updates: dict[str, str] | None = None,
+        removals: list[str] | None = None,
+        catalog: str | None = None,
+    ) -> dict[str, Any]:
+        """
+        Set and/or remove table properties, committing only what would change.
+
+        :return: ``{"updated": [...], "removed": [...], "properties": {...}}``: the keys changed by
+            this call and the table's properties afterwards. Re-running is a no-op.
+        """
+        current = dict(self.load_table(namespace, table, catalog).metadata.properties or {})
+        changed = {key: value for key, value in (updates or {}).items() if current.get(key) != value}
+        removed = [key for key in removals or [] if key in current]
+        if not changed and not removed:
+            self.log.info("Table %r properties are already up to date.", table)
+            return {"updated": [], "removed": [], "properties": current}
+        changes = []
+        if changed:
+            changes.append(TableUpdate(SetPropertiesUpdate(action="set-properties", updates=changed)))
+        if removed:
+            changes.append(TableUpdate(RemovePropertiesUpdate(action="remove-properties", removals=removed)))
+        request = CommitTableRequest(
+            identifier=TableIdentifier(namespace=namespace_parts(namespace), name=table),
+            requirements=[],
+            updates=changes,
+        )
+        response = self.call(
+            self.iceberg_catalog_api.update_table, *self._scope(namespace, catalog), table, request
+        )
+        return {
+            "updated": sorted(changed),
+            "removed": sorted(removed),
+            "properties": dict(response.metadata.properties or {}),
+        }
+
+    def register_table(
+        self,
+        namespace: str | Sequence[str],
+        table: str,
+        metadata_location: str,
+        catalog: str | None = None,
+        if_exists: IfExists = "fail",
+    ) -> LoadTableResult:
+        """
+        Register an existing Iceberg table in Polaris from its metadata file.
+
+        :param metadata_location: The table's current ``metadata.json``, e.g. when moving a table
+            from another catalog. It must lie within the catalog's allowed locations.
+        :param if_exists: ``"skip"`` returns the existing table instead of failing, without
+            comparing its metadata location.
+        """
+        request = RegisterTableRequest(name=table, metadata_location=metadata_location)
+        prefix, encoded = self._scope(namespace, catalog)
+        return self._create_or_get(
+            if_exists,
+            f"Table {table!r}",
+            lambda: self.call(self.iceberg_catalog_api.register_table, prefix, encoded, request),
+            lambda: self.load_table(namespace, table, catalog),
+        )
+
+    def rename_table(
+        self,
+        namespace: str | Sequence[str],
+        table: str,
+        new_table: str,
+        new_namespace: str | Sequence[str] | None = None,
+        catalog: str | None = None,
+        if_missing: IfMissing = "fail",
+    ) -> bool:
+        """
+        Rename a table, optionally moving it to another namespace of the same catalog.
+
+        :param if_missing: With ``"skip"``, a missing source table whose new name already exists
+            counts as already renamed (a re-run). A missing source without that is always an error.
+        :return: ``True`` if renamed, ``False`` if it had already been renamed.
+        """
+        destination_namespace = new_namespace if new_namespace is not None else namespace
+        request = RenameTableRequest(
+            source=TableIdentifier(namespace=namespace_parts(namespace), name=table),
+            destination=TableIdentifier(namespace=namespace_parts(destination_namespace), name=new_table),
+        )
+        try:
+            self.call(self.iceberg_catalog_api.rename_table, self.resolve_catalog(catalog), request)
+        except PolarisNotFoundError:
+            if if_missing == "skip" and self.table_exists(destination_namespace, new_table, catalog):
+                self.log.info("Table %r is already renamed to %r; skipping.", table, new_table)
+                return False
+            raise
+        return True
 
     # ---- Policies -----------------------------------------------------------------------------
 

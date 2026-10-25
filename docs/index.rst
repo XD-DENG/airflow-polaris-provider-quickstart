@@ -26,9 +26,8 @@ roles, grants), **Polaris-only catalog APIs** (policies, notifications) and its 
 What this provider is for
 -------------------------
 
-The Iceberg provider covers the Iceberg REST data plane, which Polaris implements; it does not
-reach anything Polaris adds. This provider does, and reuses the Iceberg side instead of
-duplicating it:
+This provider manages everything a Polaris catalog defines, including what Polaris adds on top of
+the Iceberg REST protocol, which the Iceberg provider does not reach:
 
 * the ``polaris`` connection type (:doc:`connections`): one connection for internal Polaris
   credentials, an external identity provider, or a ready-made token, with realm and TLS
@@ -36,14 +35,15 @@ duplicating it:
 * hooks built on the official ``apache-polaris`` Python SDK:
   :class:`~airflow.providers.apache.polaris.hooks.polaris.PolarisManagementHook` for the
   Management API and :class:`~airflow.providers.apache.polaris.hooks.polaris.PolarisCatalogHook`
-  for policies, notifications and a correctly configured pyiceberg catalog;
-* idempotent operators for catalogs, principals, roles, grants and policies (:doc:`operators/polaris`),
+  for namespaces, tables, policies, notifications and a correctly configured pyiceberg catalog;
+* idempotent operators for catalogs, namespaces, tables, principals, roles, grants and policies
+  (:doc:`operators/polaris`),
   including :class:`~airflow.providers.apache.polaris.operators.policy.PolarisGetApplicablePoliciesOperator`,
   which turns Polaris's table-maintenance policies into one mapped task per table.
 
-What it deliberately does not do: read or write Iceberg tables (use pyiceberg, the Iceberg
-provider or an engine provider), or handle principal client secrets (operators never return,
-log or store them).
+What it deliberately does not do: read or write table data (use pyiceberg, the Iceberg provider
+or an engine provider), or handle principal client secrets (operators never return, log or
+store them).
 
 .. toctree::
     :hidden:

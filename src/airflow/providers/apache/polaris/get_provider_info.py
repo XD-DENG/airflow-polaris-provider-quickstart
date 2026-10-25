@@ -25,7 +25,7 @@ def get_provider_info():
     return {
         "package-name": "apache-airflow-providers-apache-polaris",
         "name": "Apache Polaris",
-        "description": "`Apache Polaris <https://polaris.apache.org/>`__ provider for Apache Airflow.\nOwns the ``polaris`` connection type, hooks for the Polaris Management API and the\nPolaris-only catalog APIs (policies, notifications), and idempotent operators for\ncatalogs, principals, roles, grants and policies.\n",
+        "description": "`Apache Polaris <https://polaris.apache.org/>`__ provider for Apache Airflow.\nOwns the ``polaris`` connection type, hooks for the Polaris Management API and catalog\nAPIs, and idempotent operators for catalogs, namespaces, tables, principals, roles,\ngrants and policies.\n",
         "integrations": [
             {
                 "integration-name": "Apache Polaris",
@@ -49,6 +49,8 @@ def get_provider_info():
                     "airflow.providers.apache.polaris.operators.principal",
                     "airflow.providers.apache.polaris.operators.rbac",
                     "airflow.providers.apache.polaris.operators.policy",
+                    "airflow.providers.apache.polaris.operators.namespace",
+                    "airflow.providers.apache.polaris.operators.table",
                 ],
             }
         ],

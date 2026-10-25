@@ -20,8 +20,9 @@ Apache Polaris Operators
 
 `Apache Polaris <https://polaris.apache.org/>`__ is an Apache Iceberg REST catalog that adds a
 Management API (catalogs, principals, roles, grants) and Polaris-only catalog APIs such as
-policies. These operators cover what Polaris adds; reading and writing Iceberg tables stays with
-the Iceberg provider, pyiceberg and the engine providers.
+policies. These operators manage everything a Polaris catalog defines: catalogs, namespaces,
+table definitions, access and policies. Reading and writing table data stays with pyiceberg, the
+Iceberg provider and the engine providers.
 
 All operators:
 
@@ -80,6 +81,140 @@ PolarisDeleteCatalogOperator
 :class:`~airflow.providers.apache.polaris.operators.catalog.PolarisDeleteCatalogOperator` deletes a
 catalog. Polaris refuses to delete a catalog that still contains namespaces or catalog roles
 other than the default one.
+
+Namespaces
+----------
+
+Namespaces are given as ``"a.b"`` or ``["a", "b"]`` (use the list form for names that contain a
+dot), and ``catalog`` defaults to the connection's ``default_catalog``.
+
+.. _howto/operator:PolarisCreateNamespaceOperator:
+
+PolarisCreateNamespaceOperator
+""""""""""""""""""""""""""""""
+
+:class:`~airflow.providers.apache.polaris.operators.namespace.PolarisCreateNamespaceOperator`
+creates a namespace, optionally with properties; its parent must exist. An existing namespace is
+returned unchanged. Polaris adds a ``location`` property.
+
+.. exampleinclude:: /../tests/system/apache/polaris/example_polaris_tables.py
+    :language: python
+    :dedent: 4
+    :start-after: [START howto_operator_polaris_create_namespace]
+    :end-before: [END howto_operator_polaris_create_namespace]
+
+.. _howto/operator:PolarisUpdateNamespacePropertiesOperator:
+
+PolarisUpdateNamespacePropertiesOperator
+""""""""""""""""""""""""""""""""""""""""
+
+:class:`~airflow.providers.apache.polaris.operators.namespace.PolarisUpdateNamespacePropertiesOperator`
+sets and/or removes properties and returns which keys were updated, removed or already missing.
+
+.. exampleinclude:: /../tests/system/apache/polaris/example_polaris_tables.py
+    :language: python
+    :dedent: 4
+    :start-after: [START howto_operator_polaris_update_namespace_properties]
+    :end-before: [END howto_operator_polaris_update_namespace_properties]
+
+.. _howto/operator:PolarisDropNamespaceOperator:
+
+PolarisDropNamespaceOperator
+""""""""""""""""""""""""""""
+
+:class:`~airflow.providers.apache.polaris.operators.namespace.PolarisDropNamespaceOperator` drops an
+empty namespace. Polaris refuses to drop one that still contains tables, views, namespaces or
+policies; the task then fails without retrying.
+
+.. exampleinclude:: /../tests/system/apache/polaris/example_polaris_tables.py
+    :language: python
+    :dedent: 4
+    :start-after: [START howto_operator_polaris_drop_namespace]
+    :end-before: [END howto_operator_polaris_drop_namespace]
+
+Tables
+------
+
+These operators manage Iceberg table *definitions*. They never request storage credentials from
+Polaris, and the tables they return contain only the name, UUID, locations and format version.
+
+.. _howto/operator:PolarisCreateTableOperator:
+
+PolarisCreateTableOperator
+""""""""""""""""""""""""""
+
+:class:`~airflow.providers.apache.polaris.operators.table.PolarisCreateTableOperator` creates a
+table. The schema, partition spec and sort order use the JSON shapes of the Iceberg REST
+specification; ``spec-id`` and ``order-id`` may be omitted. An existing table is returned
+unchanged, without comparing its definition.
+
+.. exampleinclude:: /../tests/system/apache/polaris/example_polaris_tables.py
+    :language: python
+    :dedent: 4
+    :start-after: [START howto_operator_polaris_create_table]
+    :end-before: [END howto_operator_polaris_create_table]
+
+.. _howto/operator:PolarisUpdateTablePropertiesOperator:
+
+PolarisUpdateTablePropertiesOperator
+""""""""""""""""""""""""""""""""""""
+
+:class:`~airflow.providers.apache.polaris.operators.table.PolarisUpdateTablePropertiesOperator`
+sets and/or removes table properties. It reads the table first and commits only what would
+change, so re-running it does nothing.
+
+.. exampleinclude:: /../tests/system/apache/polaris/example_polaris_tables.py
+    :language: python
+    :dedent: 4
+    :start-after: [START howto_operator_polaris_update_table_properties]
+    :end-before: [END howto_operator_polaris_update_table_properties]
+
+.. _howto/operator:PolarisRenameTableOperator:
+
+PolarisRenameTableOperator
+""""""""""""""""""""""""""
+
+:class:`~airflow.providers.apache.polaris.operators.table.PolarisRenameTableOperator` renames a
+table, optionally into another namespace of the same catalog. When re-run after a successful
+rename (the table is gone, its new name exists) it succeeds and returns ``False``.
+
+.. exampleinclude:: /../tests/system/apache/polaris/example_polaris_tables.py
+    :language: python
+    :dedent: 4
+    :start-after: [START howto_operator_polaris_rename_table]
+    :end-before: [END howto_operator_polaris_rename_table]
+
+.. _howto/operator:PolarisDropTableOperator:
+
+PolarisDropTableOperator
+""""""""""""""""""""""""
+
+:class:`~airflow.providers.apache.polaris.operators.table.PolarisDropTableOperator` drops a table.
+By default only the catalog entry is removed and the data and metadata files stay in storage;
+``purge=True`` also deletes them, which Polaris allows only when ``DROP_WITH_PURGE_ENABLED`` is
+set for the catalog.
+
+.. exampleinclude:: /../tests/system/apache/polaris/example_polaris_tables.py
+    :language: python
+    :dedent: 4
+    :start-after: [START howto_operator_polaris_drop_table]
+    :end-before: [END howto_operator_polaris_drop_table]
+
+.. _howto/operator:PolarisRegisterTableOperator:
+
+PolarisRegisterTableOperator
+""""""""""""""""""""""""""""
+
+:class:`~airflow.providers.apache.polaris.operators.table.PolarisRegisterTableOperator` registers an
+existing Iceberg table from its current ``metadata.json`` file, for example a table moved from
+another catalog or dropped without purging. The file must lie within the catalog's allowed
+locations.
+
+.. exampleinclude:: /../tests/system/apache/polaris/example_polaris_tables.py
+    :language: python
+    :dedent: 4
+    :start-after: [START howto_operator_polaris_register_table]
+    :end-before: [END howto_operator_polaris_register_table]
 
 Principals
 ----------

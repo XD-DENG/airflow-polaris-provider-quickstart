@@ -117,7 +117,9 @@ def serve() -> Iterator[FakePolaris]:
             )
             status, body, headers = fake.dispatch(request)
             payload = (
-                b"" if body is None else (body if isinstance(body, bytes) else json.dumps(body).encode())
+                b""
+                if body is None or self.command == "HEAD"
+                else (body if isinstance(body, bytes) else json.dumps(body).encode())
             )
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
@@ -127,7 +129,7 @@ def serve() -> Iterator[FakePolaris]:
             self.end_headers()
             self.wfile.write(payload)
 
-        do_GET = do_POST = do_PUT = do_DELETE = _handle
+        do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = _handle
 
         def log_message(self, *args):
             pass

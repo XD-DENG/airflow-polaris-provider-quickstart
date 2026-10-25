@@ -27,9 +27,9 @@ Release: ``0.1.0``
 
 
 `Apache Polaris <https://polaris.apache.org/>`__ provider for Apache Airflow.
-Owns the ``polaris`` connection type, hooks for the Polaris Management API and the
-Polaris-only catalog APIs (policies, notifications), and idempotent operators for
-catalogs, principals, roles, grants and policies.
+Owns the ``polaris`` connection type, hooks for the Polaris Management API and catalog
+APIs, and idempotent operators for catalogs, namespaces, tables, principals, roles,
+grants and policies.
 
 
 Provider package

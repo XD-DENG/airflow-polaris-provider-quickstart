@@ -931,6 +931,387 @@ class TestCatalogHook:
         assert fake_polaris.calls("POST", path)[0].json == notification
 
 
+class TestNamespaces:
+    NAMESPACES = f"{CAT}/v1/c1/namespaces"
+
+    def test_create_namespace(self, fake_polaris, polaris_conn):
+        fake_polaris.route(
+            "POST",
+            self.NAMESPACES,
+            lambda r: (
+                200,
+                {
+                    "namespace": r.json["namespace"],
+                    "properties": {**r.json["properties"], "location": "s3://l"},
+                },
+            ),
+        )
+        properties = PolarisCatalogHook(polaris_conn()).create_namespace(
+            "sales.eu", properties={"owner": "data-eng"}, catalog="c1"
+        )
+        assert properties == {"owner": "data-eng", "location": "s3://l"}
+        assert fake_polaris.calls("POST", self.NAMESPACES)[0].json == {
+            "namespace": ["sales", "eu"],
+            "properties": {"owner": "data-eng"},
+        }
+
+    def test_create_namespace_if_exists(self, fake_polaris, polaris_conn):
+        fake_polaris.route("POST", self.NAMESPACES, _error(409, "exists", "AlreadyExistsException"))
+        fake_polaris.route(
+            "GET", f"{self.NAMESPACES}/sales", (200, {"namespace": ["sales"], "properties": {"owner": "x"}})
+        )
+        hook = PolarisCatalogHook(polaris_conn())
+        assert hook.create_namespace("sales", catalog="c1", if_exists="skip") == {"owner": "x"}
+        with pytest.raises(PolarisConflictError) as info:
+            hook.create_namespace("sales", catalog="c1")
+        assert info.value.retryable is False
+
+    def test_update_properties_sends_updates_and_removals_separately(self, fake_polaris, polaris_conn):
+        # Polaris answers 409 "Concurrent modification" to one request carrying both.
+        def properties(request):
+            body = request.json
+            if body.get("updates") and body.get("removals"):
+                return _error(409, "Concurrent modification of namespace", "CommitConflictException")
+            return 200, {
+                "updated": list(body.get("updates") or {}),
+                "removed": [k for k in body.get("removals") or [] if k != "nope"],
+                "missing": [k for k in body.get("removals") or [] if k == "nope"],
+            }
+
+        fake_polaris.route("POST", f"{self.NAMESPACES}/sales/properties", properties)
+        result = PolarisCatalogHook(polaris_conn()).update_namespace_properties(
+            "sales", updates={"a": "1"}, removals=["b", "nope"], catalog="c1"
+        )
+        assert (result.updated, result.removed, result.missing) == (["a"], ["b"], ["nope"])
+        bodies = [r.json for r in fake_polaris.calls("POST", f"{self.NAMESPACES}/sales/properties")]
+        assert bodies == [{"updates": {"a": "1"}}, {"removals": ["b", "nope"]}]
+
+    def test_update_properties_with_updates_only_sends_one_request(self, fake_polaris, polaris_conn):
+        fake_polaris.route(
+            "POST",
+            f"{self.NAMESPACES}/sales/properties",
+            (200, {"updated": ["a"], "removed": [], "missing": []}),
+        )
+        PolarisCatalogHook(polaris_conn()).update_namespace_properties(
+            "sales", updates={"a": "1"}, catalog="c1"
+        )
+        assert len(fake_polaris.calls("POST", f"{self.NAMESPACES}/sales/properties")) == 1
+
+    def test_drop_namespace(self, fake_polaris, polaris_conn):
+        fake_polaris.route("DELETE", f"{self.NAMESPACES}/sales\x1feu", (204, None))
+        assert PolarisCatalogHook(polaris_conn()).drop_namespace(["sales", "eu"], catalog="c1") is True
+
+    def test_drop_namespace_if_missing(self, fake_polaris, polaris_conn):
+        fake_polaris.route(
+            "DELETE", f"{self.NAMESPACES}/sales", _error(404, "missing", "NoSuchNamespaceException")
+        )
+        hook = PolarisCatalogHook(polaris_conn())
+        assert hook.drop_namespace("sales", catalog="c1", if_missing="skip") is False
+        with pytest.raises(PolarisNotFoundError):
+            hook.drop_namespace("sales", catalog="c1")
+
+    def test_dropping_a_namespace_with_contents_is_not_retryable(self, fake_polaris, polaris_conn):
+        fake_polaris.route(
+            "DELETE",
+            f"{self.NAMESPACES}/sales",
+            _error(409, "Namespace sales is not empty", "NamespaceNotEmptyException"),
+        )
+        with pytest.raises(PolarisConflictError, match="not empty") as info:
+            PolarisCatalogHook(polaris_conn()).drop_namespace("sales", catalog="c1", if_missing="skip")
+        assert info.value.retryable is False
+
+    @pytest.mark.parametrize(("response", "exists"), [((204, None), True), ((404, None), False)])
+    def test_namespace_exists(self, fake_polaris, polaris_conn, response, exists):
+        fake_polaris.route("HEAD", f"{self.NAMESPACES}/sales", response)
+        assert PolarisCatalogHook(polaris_conn()).namespace_exists("sales", catalog="c1") is exists
+
+
+def _table(location: str = "s3://lake/sales/orders", **metadata) -> dict:
+    """A LoadTableResult body, including the storage config and credentials Polaris can vend."""
+    return {
+        "metadata-location": f"{location}/metadata/00001.metadata.json",
+        "metadata": {
+            "format-version": 2,
+            "table-uuid": "uuid-1",
+            "location": location,
+            "properties": {"owner": "x"},
+            **metadata,
+        },
+        "config": {"s3.access-key-id": "AKIA-VENDED", "s3.secret-access-key": "SECRET-VENDED"},
+        "storage-credentials": [{"prefix": "s3://lake", "config": {"s3.secret-access-key": "SECRET-VENDED"}}],
+    }
+
+
+class TestTables:
+    TABLES = f"{CAT}/v1/c1/namespaces/sales/tables"
+    SCHEMA: ClassVar[dict] = {
+        "type": "struct",
+        "fields": [
+            {"id": 1, "name": "id", "type": "long", "required": True},
+            {
+                "id": 2,
+                "name": "tags",
+                "type": {"type": "list", "element-id": 3, "element": "string", "element-required": False},
+                "required": False,
+            },
+        ],
+    }
+
+    def test_create_table_sends_the_definition_without_requesting_credentials(
+        self, fake_polaris, polaris_conn
+    ):
+        fake_polaris.route("POST", self.TABLES, (200, _table()))
+        partition_spec = {
+            "fields": [{"source-id": 1, "field-id": 1000, "name": "id_bucket", "transform": "bucket[16]"}]
+        }
+        sort_order = {
+            "order-id": 1,
+            "fields": [
+                {"source-id": 1, "transform": "identity", "direction": "asc", "null-order": "nulls-first"}
+            ],
+        }
+        result = PolarisCatalogHook(polaris_conn()).create_table(
+            "sales",
+            "orders",
+            self.SCHEMA,
+            partition_spec=partition_spec,
+            sort_order=sort_order,
+            location="s3://lake/sales/orders",
+            properties={"owner": "x"},
+            catalog="c1",
+        )
+        assert result.metadata.table_uuid == "uuid-1"
+        (request,) = fake_polaris.calls("POST", self.TABLES)
+        assert request.json == {
+            "name": "orders",
+            "schema": self.SCHEMA,
+            "partition-spec": {"spec-id": 0, **partition_spec},  # the SDK alone would drop the ids
+            "write-order": sort_order,
+            "location": "s3://lake/sales/orders",
+            "properties": {"owner": "x"},
+        }
+        assert "x-iceberg-access-delegation" not in request.headers
+
+    @pytest.mark.parametrize(
+        ("sort_order", "expected"),
+        [
+            (
+                {
+                    "fields": [
+                        {
+                            "source-id": 1,
+                            "transform": "identity",
+                            "direction": "asc",
+                            "null-order": "nulls-first",
+                        }
+                    ]
+                },
+                1,
+            ),
+            ({"fields": []}, 0),
+            (
+                {
+                    "order-id": 7,
+                    "fields": [
+                        {
+                            "source-id": 1,
+                            "transform": "identity",
+                            "direction": "desc",
+                            "null-order": "nulls-last",
+                        }
+                    ],
+                },
+                7,
+            ),
+        ],
+    )
+    def test_create_table_sends_the_ids_polaris_requires(
+        self, fake_polaris, polaris_conn, sort_order, expected
+    ):
+        fake_polaris.route("POST", self.TABLES, (200, _table()))
+        PolarisCatalogHook(polaris_conn()).create_table(
+            "sales",
+            "orders",
+            self.SCHEMA,
+            partition_spec={"spec-id": 3, "fields": []},
+            sort_order=sort_order,
+            catalog="c1",
+        )
+        body = fake_polaris.calls("POST", self.TABLES)[0].json
+        assert body["write-order"]["order-id"] == expected
+        assert body["partition-spec"]["spec-id"] == 3
+
+    def test_create_table_if_exists(self, fake_polaris, polaris_conn):
+        fake_polaris.route("POST", self.TABLES, _error(409, "Table already exists", "AlreadyExistsException"))
+        fake_polaris.route("GET", f"{self.TABLES}/orders", (200, _table()))
+        hook = PolarisCatalogHook(polaris_conn())
+        assert hook.create_table(
+            "sales", "orders", self.SCHEMA, catalog="c1", if_exists="skip"
+        ).metadata_location
+        assert fake_polaris.calls("GET", f"{self.TABLES}/orders")[0].query == {"snapshots": ["refs"]}
+        with pytest.raises(PolarisConflictError) as info:
+            hook.create_table("sales", "orders", self.SCHEMA, catalog="c1")
+        assert info.value.retryable is False
+
+    @pytest.mark.parametrize(
+        ("kwargs", "match"),
+        [
+            ({"schema": "{'type': 'struct'}"}, "schema must be a dict.*render_template_as_native_obj"),
+            ({"partition_spec": "[]"}, "partition_spec must be a dict"),
+            ({"properties": ["a"]}, "properties must be a dict, got list"),
+        ],
+    )
+    def test_create_table_rejects_definitions_that_are_not_dicts(self, polaris_conn, kwargs, match):
+        args = {"schema": self.SCHEMA, **kwargs}
+        with pytest.raises(PolarisInvalidArgumentError, match=match):
+            PolarisCatalogHook(polaris_conn()).create_table("sales", "orders", catalog="c1", **args)
+
+    @pytest.mark.parametrize(("purge", "query"), [(False, "false"), (True, "true")])
+    def test_drop_table(self, fake_polaris, polaris_conn, purge, query):
+        fake_polaris.route("DELETE", f"{self.TABLES}/orders", (204, None))
+        assert PolarisCatalogHook(polaris_conn()).drop_table("sales", "orders", purge=purge, catalog="c1")
+        assert fake_polaris.calls("DELETE", f"{self.TABLES}/orders")[0].query == {"purgeRequested": [query]}
+
+    def test_drop_table_if_missing(self, fake_polaris, polaris_conn):
+        fake_polaris.route("DELETE", f"{self.TABLES}/orders", _error(404, "missing", "NoSuchTableException"))
+        hook = PolarisCatalogHook(polaris_conn())
+        assert hook.drop_table("sales", "orders", catalog="c1", if_missing="skip") is False
+        with pytest.raises(PolarisNotFoundError):
+            hook.drop_table("sales", "orders", catalog="c1")
+
+    def test_update_table_properties_commits_only_changes(self, fake_polaris, polaris_conn):
+        fake_polaris.route(
+            "GET", f"{self.TABLES}/orders", (200, _table(properties={"keep": "1", "old": "1", "same": "v"}))
+        )
+        fake_polaris.route(
+            "POST",
+            f"{self.TABLES}/orders",
+            (
+                200,
+                {
+                    "metadata-location": "m2",
+                    "metadata": {
+                        "format-version": 2,
+                        "table-uuid": "uuid-1",
+                        "properties": {"keep": "1", "same": "v", "new": "2"},
+                    },
+                },
+            ),
+        )
+        result = PolarisCatalogHook(polaris_conn()).update_table_properties(
+            "sales", "orders", updates={"same": "v", "new": "2"}, removals=["old", "absent"], catalog="c1"
+        )
+        assert result == {
+            "updated": ["new"],
+            "removed": ["old"],
+            "properties": {"keep": "1", "same": "v", "new": "2"},
+        }
+        (commit,) = fake_polaris.calls("POST", f"{self.TABLES}/orders")
+        assert commit.json == {
+            "identifier": {"namespace": ["sales"], "name": "orders"},
+            "requirements": [],
+            "updates": [
+                {"action": "set-properties", "updates": {"new": "2"}},
+                {"action": "remove-properties", "removals": ["old"]},
+            ],
+        }
+
+    @pytest.mark.parametrize(
+        ("updates", "removals", "expected_updates"),
+        [
+            ({"a": "2"}, None, [{"action": "set-properties", "updates": {"a": "2"}}]),
+            (None, ["a"], [{"action": "remove-properties", "removals": ["a"]}]),
+        ],
+    )
+    def test_update_table_properties_commits_one_kind_of_change(
+        self, fake_polaris, polaris_conn, updates, removals, expected_updates
+    ):
+        fake_polaris.route("GET", f"{self.TABLES}/orders", (200, _table(properties={"a": "1"})))
+        fake_polaris.route(
+            "POST",
+            f"{self.TABLES}/orders",
+            (200, {"metadata-location": "m2", "metadata": {"format-version": 2, "table-uuid": "uuid-1"}}),
+        )
+        PolarisCatalogHook(polaris_conn()).update_table_properties(
+            "sales", "orders", updates=updates, removals=removals, catalog="c1"
+        )
+        assert fake_polaris.calls("POST", f"{self.TABLES}/orders")[0].json["updates"] == expected_updates
+
+    def test_update_table_properties_is_a_no_op_when_nothing_changes(self, fake_polaris, polaris_conn):
+        fake_polaris.route("GET", f"{self.TABLES}/orders", (200, _table(properties={"a": "1"})))
+        result = PolarisCatalogHook(polaris_conn()).update_table_properties(
+            "sales", "orders", updates={"a": "1"}, removals=["gone"], catalog="c1"
+        )
+        assert result == {"updated": [], "removed": [], "properties": {"a": "1"}}
+        assert not fake_polaris.calls("POST", f"{self.TABLES}/orders")
+
+    def test_register_table(self, fake_polaris, polaris_conn):
+        register = f"{CAT}/v1/c1/namespaces/sales/register"
+        fake_polaris.route("POST", register, (200, _table()))
+        PolarisCatalogHook(polaris_conn()).register_table("sales", "orders", "s3://lake/m.json", catalog="c1")
+        body = fake_polaris.calls("POST", register)[0].json
+        assert (body["name"], body["metadata-location"]) == ("orders", "s3://lake/m.json")
+
+    def test_register_table_if_exists(self, fake_polaris, polaris_conn):
+        fake_polaris.route(
+            "POST", f"{CAT}/v1/c1/namespaces/sales/register", _error(409, "exists", "AlreadyExistsException")
+        )
+        fake_polaris.route("GET", f"{self.TABLES}/orders", (200, _table()))
+        hook = PolarisCatalogHook(polaris_conn())
+        assert hook.register_table("sales", "orders", "s3://lake/m.json", catalog="c1", if_exists="skip")
+        with pytest.raises(PolarisConflictError):
+            hook.register_table("sales", "orders", "s3://lake/m.json", catalog="c1")
+
+    def test_rename_table_to_another_namespace(self, fake_polaris, polaris_conn):
+        rename = f"{CAT}/v1/c1/tables/rename"
+        fake_polaris.route("POST", rename, (204, None))
+        assert PolarisCatalogHook(polaris_conn()).rename_table(
+            "sales", "orders", "orders_v2", new_namespace="archive.eu", catalog="c1"
+        )
+        assert fake_polaris.calls("POST", rename)[0].json == {
+            "source": {"namespace": ["sales"], "name": "orders"},
+            "destination": {"namespace": ["archive", "eu"], "name": "orders_v2"},
+        }
+
+    @pytest.mark.parametrize(
+        ("if_missing", "destination", "expected"),
+        [
+            ("skip", (204, None), False),  # re-run: already renamed
+            ("skip", (404, None), PolarisNotFoundError),  # gone under both names
+            ("fail", (204, None), PolarisNotFoundError),
+        ],
+    )
+    def test_rename_table_when_the_source_is_missing(
+        self, fake_polaris, polaris_conn, if_missing, destination, expected
+    ):
+        fake_polaris.route(
+            "POST", f"{CAT}/v1/c1/tables/rename", _error(404, "missing", "NoSuchTableException")
+        )
+        fake_polaris.route("HEAD", f"{self.TABLES}/orders_v2", destination)
+        hook = PolarisCatalogHook(polaris_conn())
+        if expected is False:
+            assert (
+                hook.rename_table("sales", "orders", "orders_v2", catalog="c1", if_missing=if_missing)
+                is False
+            )
+        else:
+            with pytest.raises(expected):
+                hook.rename_table("sales", "orders", "orders_v2", catalog="c1", if_missing=if_missing)
+
+    @pytest.mark.parametrize(("response", "exists"), [((204, None), True), ((404, None), False)])
+    def test_table_exists(self, fake_polaris, polaris_conn, response, exists):
+        fake_polaris.route("HEAD", f"{self.TABLES}/orders", response)
+        assert PolarisCatalogHook(polaris_conn()).table_exists("sales", "orders", catalog="c1") is exists
+
+    def test_load_table_does_not_request_credentials(self, fake_polaris, polaris_conn):
+        fake_polaris.route("GET", f"{self.TABLES}/orders", (200, _table()))
+        assert PolarisCatalogHook(polaris_conn()).get_table_location("sales", "orders", catalog="c1") == (
+            "s3://lake/sales/orders"
+        )
+        (request,) = fake_polaris.calls("GET", f"{self.TABLES}/orders")
+        assert "x-iceberg-access-delegation" not in request.headers
+
+
 class TestIcebergCatalog:
     def test_internal_uses_session_credential_flow_with_realm(self, polaris_conn, fake_polaris):
         props = PolarisCatalogHook(

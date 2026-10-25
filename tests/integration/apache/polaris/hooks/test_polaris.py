@@ -23,6 +23,7 @@ import pytest
 
 from airflow.providers.apache.polaris.exceptions import PolarisAuthenticationError, PolarisConflictError
 from airflow.providers.apache.polaris.hooks.polaris import (
+    PolarisCatalogHook,
     PolarisHook,
     PolarisManagementHook,
 )
@@ -101,3 +102,72 @@ def test_engine_properties_use_a_token(conn, catalog_name):
     props = PolarisHook(conn()).get_iceberg_rest_properties(catalog=catalog_name)
     assert props["header.Polaris-Realm"] == REALM
     assert CLIENT_SECRET not in json.dumps(props)
+
+
+def test_namespace_lifecycle(conn, catalog_name):
+    hook = PolarisCatalogHook(conn(default_catalog=catalog_name))
+    assert hook.create_namespace("ops", properties={"owner": "a", "tier": "1"})["owner"] == "a"
+    assert hook.create_namespace("ops", properties={"owner": "ignored"}, if_exists="skip")["owner"] == "a"
+    hook.create_namespace("ops.child")
+    assert hook.namespace_exists(["ops", "child"])
+    # One request with both would hit Polaris's 409 "Concurrent modification"; the hook splits it.
+    result = hook.update_namespace_properties("ops", updates={"owner": "b"}, removals=["tier", "absent"])
+    assert (result.updated, result.removed, result.missing) == (["owner"], ["tier"], ["absent"])
+    properties = hook.get_namespace_properties("ops")
+    assert properties["owner"] == "b"
+    assert "tier" not in properties
+    with pytest.raises(PolarisConflictError, match="not empty") as info:
+        hook.drop_namespace("ops")
+    assert info.value.retryable is False
+    assert hook.drop_namespace("ops.child") is True
+    assert hook.drop_namespace("ops") is True
+    assert hook.drop_namespace("ops", if_missing="skip") is False
+    assert not hook.namespace_exists("ops")
+
+
+def test_table_lifecycle(conn, catalog_name):
+    hook = PolarisCatalogHook(conn(default_catalog=catalog_name))
+    hook.create_namespace("sales")
+    hook.create_namespace("archive")
+    schema = {
+        "type": "struct",
+        "fields": [
+            {"id": 1, "name": "id", "type": "long", "required": True},
+            {"id": 2, "name": "day", "type": "date", "required": False},
+        ],
+    }
+    created = hook.create_table(
+        "sales",
+        "orders",
+        schema,
+        partition_spec={"fields": [{"source-id": 2, "field-id": 1000, "name": "day", "transform": "day"}]},
+        sort_order={
+            "fields": [
+                {"source-id": 1, "transform": "identity", "direction": "asc", "null-order": "nulls-first"}
+            ]
+        },
+        properties={"owner": "x"},
+    )
+    assert created.metadata.default_spec_id == 0
+    assert created.metadata.default_sort_order_id == 1
+    assert hook.create_table("sales", "orders", schema, if_exists="skip").metadata.table_uuid == (
+        created.metadata.table_uuid
+    )
+
+    result = hook.update_table_properties("sales", "orders", updates={"tier": "gold"}, removals=["owner"])
+    assert (result["updated"], result["removed"]) == (["tier"], ["owner"])
+    assert hook.update_table_properties("sales", "orders", updates={"tier": "gold"})["updated"] == []
+
+    assert hook.rename_table("sales", "orders", "orders_v2", new_namespace="archive") is True
+    assert (
+        hook.rename_table("sales", "orders", "orders_v2", new_namespace="archive", if_missing="skip") is False
+    )
+    metadata_location = hook.load_table("archive", "orders_v2").metadata_location
+
+    assert hook.drop_table("archive", "orders_v2") is True  # the metadata files stay
+    registered = hook.register_table("sales", "orders", metadata_location)
+    assert registered.metadata.table_uuid == created.metadata.table_uuid
+    assert hook.register_table("sales", "orders", metadata_location, if_exists="skip")
+
+    assert hook.drop_table("sales", "orders", purge=True) is True
+    assert hook.drop_table("sales", "orders", if_missing="skip") is False

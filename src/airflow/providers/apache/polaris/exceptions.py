@@ -32,7 +32,9 @@ def is_retryable_status(status: int) -> bool:
 
 #: Error types that mean a request conflicts with existing state, which a retry does not change.
 #: Other 409s (a concurrent commit, a stale policy version) may succeed when retried.
-PERMANENT_CONFLICT_TYPES = frozenset({"AlreadyExistsException", "PolicyMappingAlreadyExistsException"})
+PERMANENT_CONFLICT_TYPES = frozenset(
+    {"AlreadyExistsException", "NamespaceNotEmptyException", "PolicyMappingAlreadyExistsException"}
+)
 
 
 class PolarisError(Exception):
