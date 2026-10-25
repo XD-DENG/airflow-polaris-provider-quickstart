@@ -21,7 +21,7 @@ Builds Polaris's two-level RBAC chain with the provider's operators:
 
     principal "analyst" -> principal role "analyst_role" -> catalog role "reader" -> read privileges
 
-Every task is idempotent, so the DAG can be re-run. The ``analyst`` principal is meant for an
+Every task is idempotent, so the Dag can be re-run. The ``analyst`` principal is meant for an
 external identity provider; the operator never returns its client secret.
 """
 
@@ -65,9 +65,11 @@ def polaris_quickstart_access():
         polaris_conn_id=ROOT_CONN_ID,
         catalog_name=CATALOG,
         catalog_role_name="reader",
+        # In Polaris, NAMESPACE_READ_PROPERTIES also allows listing namespaces, and TABLE_READ_DATA
+        # also allows listing tables and reading their properties.
         grants=[
-            {"type": "catalog", "privilege": privilege}
-            for privilege in ("NAMESPACE_LIST", "TABLE_LIST", "TABLE_READ_PROPERTIES", "TABLE_READ_DATA")
+            {"type": "catalog", "privilege": "NAMESPACE_READ_PROPERTIES"},
+            {"type": "catalog", "privilege": "TABLE_READ_DATA"},
         ],
     )
     link_roles = PolarisAssignCatalogRoleOperator(

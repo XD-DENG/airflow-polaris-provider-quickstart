@@ -19,6 +19,11 @@
 # adds an Airflow instance with this provider installed and a ready-made `polaris_quickstart_root`
 # connection (plus `polaris_quickstart_user` when started with start.sh). Run both files together; see README.md.
 services:
+  # Upstream's file uses apache/polaris:latest; pin the version this provider is tested with, so
+  # the quickstart behaves the same on every machine until it is deliberately updated.
+  polaris:
+    image: apache/polaris:1.8.0
+
   # Upstream's bucket-setup fails when the bucket already exists, so running `up` again on a
   # stack that is already running (for example to add Airflow to it) would stop at this step.
   # Same steps, but an existing bucket counts as success.
@@ -37,7 +42,7 @@ services:
       context: ..
       dockerfile: quickstart/Dockerfile
     image: airflow-polaris-quickstart:3.3.2
-    # Before starting Airflow, create the two Airflow Connections the demo DAGs use, in Airflow's
+    # Before starting Airflow, create the two Airflow Connections the demo Dags use, in Airflow's
     # database, so they are listed under Admin -> Connections:
     #   - `polaris_quickstart_root`: the quickstart's root principal, realm and catalog (same variables
     #     and defaults as docker-compose.yml).

@@ -28,8 +28,10 @@ CLI, with the catalog in Polaris's JSON shape, for example::
             "pathStyleAccess": true, "region": "us-west-2"}}}'
 
 Polaris refuses a catalog whose locations overlap another catalog's, and quickstart_catalog
-owns all of s3://bucket123, so use another bucket or prefix. Re-running with an existing
-name succeeds without changing that catalog.
+owns all of s3://bucket123, so use another bucket. Polaris does not check that the bucket exists
+when it creates the catalog; RustFS only has bucket123, so writing tables to the new catalog
+would need the bucket created first. Re-running with an existing name succeeds without changing
+that catalog.
 """
 
 from __future__ import annotations

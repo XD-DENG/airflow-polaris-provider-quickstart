@@ -17,7 +17,7 @@
 """
 Quickstart: policy-driven table maintenance.
 
-Polaris stores and resolves table-maintenance policies but does not run them. This DAG:
+Polaris stores and resolves table-maintenance policies but does not run them. This Dag:
 
 1. creates namespace ``sales`` with tables ``customers`` and ``orders``;
 2. declares snapshot expiry in Polaris: ``keep-7-days`` on the namespace, overridden by
@@ -26,7 +26,7 @@ Polaris stores and resolves table-maintenance policies but does not run them. Th
 4. fans out one mapped task per (table, policy) that prints the Iceberg procedure a Spark job
    would run. Running it for real needs Spark, which the quickstart does not include.
 
-Change a policy in Polaris and re-run: the plan follows without touching the DAG.
+Change a policy in Polaris and re-run: the plan follows without touching the Dag.
 """
 
 from __future__ import annotations

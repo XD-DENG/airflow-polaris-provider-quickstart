@@ -11,9 +11,15 @@ principal) and `polaris_quickstart_user` (the quickstart's `quickstart_user` pri
 | `docker-compose.airflow.yml` | Overlay: adds the `airflow` service, and makes upstream's `bucket-setup` step tolerate an existing bucket so `up` can be re-run. |
 | `start.sh` | Starts everything: Polaris first, then reads `quickstart_user`'s credentials from the setup log and starts Airflow with them. |
 | `Dockerfile` | `apache/airflow:3.3.2` + this provider (built from the repository) + `apache-polaris` 1.8.0 + `pyiceberg` (for `get_iceberg_catalog()`; the demo Dags don't need it), installed against Airflow's 3.3.2 constraints. |
-| `dags/` | Demo DAGs, mounted into Airflow. |
+| `dags/` | Demo Dags, mounted into Airflow. |
+| `tests/` | Checks that the demo Dags import (run with the provider's unit tests). |
 
 ## Run
+
+Needs Docker with Compose v2.20 or later, and free ports 8080, 8181, 8182, 5005 (Polaris's debug
+port, from upstream's file), 9000 and 9001. The first run builds the Airflow image and pulls the
+Polaris, RustFS and helper images. Upstream's file uses `apache/polaris:latest`; the overlay
+pins it to 1.8.0, the version this provider is tested with.
 
 From this directory:
 
@@ -37,17 +43,20 @@ A plain `docker compose ... up` also works, but without the `polaris_quickstart_
 | Polaris APIs | http://localhost:8181/api/catalog/v1, http://localhost:8181/api/management/v1 |
 | RustFS console | http://localhost:9001 (`polaris_root` / `polaris_pass`) |
 
-Stop, keeping data: `docker compose -p polaris-quickstart -f docker-compose.yml -f docker-compose.airflow.yml stop`.
-Remove everything: same command with `down -v`.
+Stop: `docker compose -p polaris-quickstart -f docker-compose.yml -f docker-compose.airflow.yml stop`.
+Polaris keeps its data in memory and Airflow's database lives in its container, so after the next
+`./start.sh` you get a fresh catalog, a new `quickstart_user` secret and an empty Airflow history;
+only the files in RustFS survive. Remove everything: same command with `down -v` (add
+`--rmi local` to also delete the built `airflow-polaris-quickstart` image).
 
 ## What is pre-configured
 
 **The `polaris_quickstart_root` connection.** An Airflow Connection stores how to reach and log in to an
 external system; tasks refer to it by its ID. This one holds the quickstart's `root` principal
 (client ID and secret), realm `POLARIS`, `default_catalog=quickstart_catalog`, and reaches Polaris
-at `http://polaris:8181` on the compose network. Every Polaris task in the `polaris_quickstart_access`
-and `polaris_quickstart_table_maintenance` DAGs names it explicitly with
-`polaris_conn_id=ROOT_CONN_ID`.
+at `http://polaris:8181` on the compose network. Every Polaris task in the `polaris_quickstart_access`,
+`polaris_quickstart_table_maintenance`, `polaris_quickstart_tables` and `create_catalog_on_request`
+Dags names it explicitly with `polaris_conn_id=ROOT_CONN_ID`.
 
 It is stored in Airflow's database and listed under **Admin → Connections** in the UI, where you
 can view, edit and test it (**Test** should report "Authenticated and read the config of catalog
@@ -67,14 +76,17 @@ service, which creates the connection the same way as `polaris_quickstart_root`.
 Polaris keeps its data in memory, so recreating the Polaris container creates a new
 `quickstart_user` secret; `start.sh` picks it up the next time it runs.
 
-## Demo DAGs
+## Demo Dags
 
-All are idempotent: run them as often as you like.
+All are manual (`schedule=None`). Trigger them from the UI (**Dags**, then ▶ **Trigger**), or with
+`docker compose -p polaris-quickstart -f docker-compose.yml -f docker-compose.airflow.yml exec airflow airflow dags trigger <dag_id>`.
+All can be re-run: each run ends in the same state (`polaris_quickstart_user_cannot` always fails,
+by design).
 
 **`polaris_quickstart_access`**: gives an `analyst` principal read-only access to the catalog
 through Polaris's two-level RBAC: principal `analyst` → principal role `analyst_role` → catalog
-role `reader` → `NAMESPACE_LIST`, `TABLE_LIST`, `TABLE_READ_PROPERTIES`, `TABLE_READ_DATA`.
-The last task logs the grants. (`analyst` is meant for an external identity provider; the
+role `reader` → `NAMESPACE_READ_PROPERTIES` and `TABLE_READ_DATA` (which in Polaris also allow
+listing namespaces and tables and reading table properties). The last task logs the grants. (`analyst` is meant for an external identity provider; the
 provider never returns client secrets.)
 
 **`polaris_quickstart_table_maintenance`**: policy-driven table maintenance.
@@ -125,7 +137,7 @@ seen through a non-admin principal, `quickstart_user`, which upstream's setup gi
   catalog, a principal, a principal role and a catalog role, and to grant its own catalog role
   `CATALOG_MANAGE_ACCESS`. The first three need the `service_admin` role; the last two need
   `CATALOG_MANAGE_ACCESS`. Polaris refuses each with HTTP 403, and the task log shows Polaris's
-  message naming the principal, its roles and the refused operation. The DAG sets `retries=2`,
+  message naming the principal, its roles and the refused operation. The Dag sets `retries=2`,
   but each task fails at once: retrying cannot fix a missing privilege, so the operators skip
   retries for it.
 
@@ -133,7 +145,7 @@ seen through a non-admin principal, `quickstart_user`, which upstream's setup gi
 the Dag: in the UI (Trigger, then fill in the `catalog` parameter), with the REST API, or with
 `airflow dags trigger create_catalog_on_request --conf '{"catalog": {...}}'`. The Dag's
 documentation has a complete example. Polaris refuses a catalog whose locations overlap another
-catalog's, and `quickstart_catalog` owns all of `s3://bucket123`, so use another bucket or prefix.
+catalog's, and `quickstart_catalog` owns all of `s3://bucket123`, so use another bucket.
 Re-running with an existing name succeeds without changing that catalog.
 
 ## Notes
@@ -144,8 +156,9 @@ Re-running with an existing name succeeds without changing that catalog.
   once 1.9.0 is on PyPI.
 - **`common-compat`:** the provider needs `apache-airflow-providers-common-compat>=1.22.0`;
   Airflow 3.3.2's constraints pin 1.19.0, so the Dockerfile lifts that one pin.
-- **Code changes** to the provider need a rebuild (`up -d --build airflow`); DAG changes are picked
-  up live from `dags/`.
+- **Code changes** to the provider need a rebuild: re-run `./start.sh`, which rebuilds the image
+  and passes `quickstart_user`'s credentials (a bare `up --build airflow` drops the
+  `polaris_quickstart_user` connection). Dag changes are picked up live from `dags/`.
 - **Writing table data** from Airflow is not set up: the catalog's storage endpoint for clients is
   `http://localhost:9000`, which inside the Airflow container is not RustFS. Creating tables works
   because Polaris writes table metadata itself.

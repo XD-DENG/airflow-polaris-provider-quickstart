@@ -143,5 +143,6 @@ fixture-parentheses = false
 "src/airflow/providers/apache/polaris/get_provider_info.py" = ["I002"]
 "tests/*" = ["D", "TID253", "S101", "TRY002"]
 "tests/**/*" = ["D", "TID253", "S101", "TRY002"]
+"quickstart/tests/*" = ["D", "S101"]
 "dev/*" = ["D"]
 "docs/*" = ["D"]

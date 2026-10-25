@@ -24,7 +24,7 @@ Every task authenticates as ``quickstart_user``, not ``root``. The quickstart's 
 
 ``CATALOG_MANAGE_CONTENT`` covers the *content* of ``quickstart_catalog``: namespaces, tables
 and policies. This Dag uses exactly that. For what it does not cover, see the
-``polaris_quickstart_user_cannot`` DAG.
+``polaris_quickstart_user_cannot`` Dag.
 """
 
 from __future__ import annotations

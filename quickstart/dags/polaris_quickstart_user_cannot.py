@@ -19,7 +19,7 @@ Quickstart: what the ``quickstart_user`` principal **cannot** do. Every task sho
 
 Each task tries one action that ``quickstart_user`` holds no privilege for. Polaris refuses with
 HTTP 403, and the task fails with Polaris's message: which principal and roles were refused, and
-for which operation. That is the expected result, and how a real DAG behaves when its connection
+for which operation. That is the expected result, and how a real Dag behaves when its connection
 lacks a privilege.
 
 ``quickstart_user`` holds ``CATALOG_MANAGE_CONTENT`` on ``quickstart_catalog`` (see
