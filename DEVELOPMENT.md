@@ -10,7 +10,7 @@ unchanged.
 ```bash
 uv venv --python 3.11 .venv
 uv pip install --python .venv/bin/python --no-sources --override dev/overrides.txt \
-    -e . "pyiceberg>=0.12.0" pytest pytest-mock ruff mypy types-requests types-PyYAML
+    -e . "pyiceberg>=0.12.0" pytest ruff mypy coverage types-requests types-PyYAML
 ```
 
 - `--no-sources` skips the `tool.uv.sources` workspace entries, which only resolve inside the
@@ -25,19 +25,25 @@ uv pip install --python .venv/bin/python --no-sources --override dev/overrides.t
 .venv/bin/python dev/generate_provider_info.py --check   # provider.yaml schema + generated file
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
 .venv/bin/mypy src
-.venv/bin/pytest tests/unit
+.venv/bin/pytest                    # unit tests (see pytest.ini)
+.venv/bin/coverage run --source=src -m pytest -p no:cov && .venv/bin/coverage report
 ```
 
 Integration tests run against a real Polaris server in Docker:
 
 ```bash
 docker compose -f tests/integration/apache/polaris/docker-compose.yml up -d --wait
-.venv/bin/pytest tests/integration
+POLARIS_INTEGRATION_URL=http://localhost:8181 .venv/bin/pytest tests/integration
 docker compose -f tests/integration/apache/polaris/docker-compose.yml down
 ```
 
-They are skipped unless `POLARIS_INTEGRATION_URL` is set (the compose file's README section
-in `tests/integration/apache/polaris/` shows the values).
+They are skipped unless `POLARIS_INTEGRATION_URL` is set.
+
+The compose file bootstraps realm `POLARIS` with `root` / `s3cr3t`; the test module docstring
+lists the variables that override them.
+
+The example DAGs in `tests/system/` are Airflow system tests: they import `tests_common`, which
+only exists in the Airflow tree, and run there against a live Polaris.
 
 ## Standalone-only files
 
@@ -45,7 +51,7 @@ Not copied into the Airflow tree (Airflow has its own equivalents):
 
 | File | Airflow equivalent |
 |---|---|
-| `DEVELOPMENT.md`, `ruff.toml`, `.gitignore` | Root config and contributing docs |
+| `DEVELOPMENT.md`, `ruff.toml` (copied from Airflow's root config), `mypy.ini`, `pytest.ini`, `.gitignore` | Root config and contributing docs |
 | `dev/generate_provider_info.py` | Breeze / prek `update-providers-dependencies` |
 | `dev/overrides.txt` | Not needed once `apache-polaris` 1.9.0 is released |
 | `tests/standalone_fixtures.py` (and the fallback in `tests/conftest.py`) | `tests_common.pytest_plugin` |
