@@ -115,6 +115,13 @@ seen through a non-admin principal, `quickstart_user`, which upstream's setup gi
   but each task fails at once: retrying cannot fix a missing privilege, so the operators skip
   retries for it.
 
+**`create_catalog_on_request`**: creates a catalog from a definition you pass when triggering
+the Dag: in the UI (Trigger, then fill in the `catalog` parameter), with the REST API, or with
+`airflow dags trigger create_catalog_on_request --conf '{"catalog": {...}}'`. The Dag's
+documentation has a complete example. Polaris refuses a catalog whose locations overlap another
+catalog's, and `quickstart_catalog` owns all of `s3://bucket123`, so use another bucket or prefix.
+Re-running with an existing name succeeds without changing that catalog.
+
 ## Notes
 
 - **Polaris SDK 1.8.0:** the provider requires `apache-polaris>=1.9.0`, which is not released yet,
