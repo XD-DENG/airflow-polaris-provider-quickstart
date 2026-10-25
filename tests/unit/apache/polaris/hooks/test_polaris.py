@@ -46,7 +46,7 @@ from airflow.providers.apache.polaris.hooks.polaris import (
     encode_namespace,
 )
 
-from unit.apache.polaris.conftest import TOKEN_PATH
+from unit.apache.polaris.fake_polaris import TOKEN_PATH
 
 HOOK_MODULE = "airflow.providers.apache.polaris.hooks.polaris"
 MGMT = "/api/management/v1"
@@ -409,9 +409,6 @@ class TestCall:
         with pytest.raises(PolarisRequestError, match="Connection aborted") as info:
             PolarisHook(polaris_conn()).call(unreachable)
         assert info.value.retryable
-
-    def test_connection_errors_are_not_retryable(self):
-        assert PolarisConnectionError("bad host").retryable is False
 
     def test_get_conn_returns_management_api(self, polaris_conn):
         hook = PolarisHook(polaris_conn())
@@ -972,7 +969,8 @@ class TestIcebergCatalog:
         assert props["audience"] == "aud"
         assert "auth" not in props
 
-    def test_oidc_with_custom_tls_uses_credential_flow(self, polaris_conn, capsys):
+    @mock.patch.object(PolarisCatalogHook, "log", new_callable=mock.PropertyMock)
+    def test_oidc_with_custom_tls_uses_credential_flow(self, mock_log, polaris_conn):
         # pyiceberg's OAuth2 manager would request tokens without the connection's CA bundle.
         props = PolarisCatalogHook(
             polaris_conn(auth_type="oidc", oauth2_server_uri="https://idp/token", verify="/ca.pem")
@@ -980,7 +978,9 @@ class TestIcebergCatalog:
         assert "auth" not in props
         assert props["credential"] == "client-id:s3cr3t"
         assert props["ssl"] == {"cabundle": "/ca.pem"}
-        assert "client_secret_post" in capsys.readouterr().out  # Airflow 3 logs through structlog
+        warning = mock_log.return_value.warning
+        warning.assert_called_once()
+        assert "client_secret_post" in warning.call_args.args[0]
 
     def test_token_and_tls(self, polaris_conn):
         props = PolarisCatalogHook(

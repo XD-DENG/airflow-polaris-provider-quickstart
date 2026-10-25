@@ -18,7 +18,7 @@ Last updated: 2026-10-22.
 | Fail fast | Operators fail without retries on errors a retry cannot fix (connection config, rejected credentials, 403, 400, 404); transient errors keep Airflow's retries. `PolarisError.retryable` exposes the classification to hook users | `ccc0662` |
 | Docs | `connections.rst` (auth, fields, troubleshooting), `operators/polaris.rst` (how-to with included snippets), `index.rst` | `8b2733d` |
 
-Checks at last update: 159 unit tests and 8 integration tests pass, 96% coverage; ruff (Airflow's root config), mypy and
+Checks at last update: 183 unit tests, 8 integration tests and both system tests pass, 96% coverage; ruff (Airflow's root config), mypy and
 the `provider.yaml` schema / `get_provider_info.py` check are clean.
 
 ## Differences from the proposal
@@ -72,11 +72,17 @@ commit and these bug fixes, each verified against a real Polaris:
 - Spark/Trino properties carry the scope, so Spark's token exchange refresh works.
 - pyiceberg OIDC with custom TLS uses the session-based flow; invalid arguments fail without retry.
 
-Convention fixes and test restructuring from the review are still open.
+Test restructuring (done): `tests/` now matches the Airflow tree: Airflow's `tests/conftest.py`,
+one test file per module (`test_project_structure.py`), helpers from `tests_common` (a
+standalone shim in `dev/shims`), integration tests split by module and gated by
+`INTEGRATION_POLARIS` like Breeze integrations, a Breeze integration file pinned to
+`apache/polaris:1.8.0`, and self-contained system tests (the policies example now creates and
+removes its own catalog and table; both examples use `ALL_DONE` teardowns, since Airflow rejects
+`as_teardown` setups followed by the `watcher`). Convention fixes in `src/` and docs are still open.
 
 ## Not verified yet
 
-- [ ] **Example DAGs** were only parsed and serialized; running them needs the Airflow tree (`tests_common`).
+- [x] **Example Dags** run as system tests against a real Polaris (standalone, via `dev/shims`).
 - [ ] **Docs** were checked with docutils, not a full Sphinx build in the Airflow tree.
 - [ ] **SDK version:** the provider requires `apache-polaris>=1.9.0` (not released yet). Locally,
   `dev/overrides.txt` installs 1.8.0 as a stand-in for the upstream dependency fix.

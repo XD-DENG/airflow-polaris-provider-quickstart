@@ -17,14 +17,15 @@
 """
 Declare a table-maintenance policy in Polaris and fan out one task per (table, policy).
 
-Polaris stores and resolves maintenance policies but does not run them. This DAG shows the
+Polaris stores and resolves maintenance policies but does not run them. This Dag shows the
 Airflow side: ``PolarisGetApplicablePoliciesOperator(per_table=True)`` resolves the policies in
 effect on every table of a namespace (inheritance applied by Polaris), and dynamic task mapping
 runs one maintenance task per item. Here the mapped task only logs what it would do; a real
 deployment would run the matching Iceberg procedure on Spark or Trino.
 
-Requires a ``polaris_default`` connection with ``default_catalog`` set to a catalog that contains
-the namespace ``NAMESPACE`` with at least one table.
+The Dag creates its own catalog, namespace and table (with pyiceberg, the provider's ``iceberg``
+extra) and removes them afterwards. It uses the ``polaris_default`` connection, whose principal
+must be allowed to create catalogs.
 """
 
 from __future__ import annotations
@@ -33,6 +34,11 @@ import datetime
 import os
 from typing import Any
 
+from airflow.providers.apache.polaris.hooks.polaris import PolarisCatalogHook
+from airflow.providers.apache.polaris.operators.catalog import (
+    PolarisCreateCatalogOperator,
+    PolarisDeleteCatalogOperator,
+)
 from airflow.providers.apache.polaris.operators.policy import (
     PolarisAttachPolicyOperator,
     PolarisCreatePolicyOperator,
@@ -40,11 +46,15 @@ from airflow.providers.apache.polaris.operators.policy import (
     PolarisDropPolicyOperator,
     PolarisGetApplicablePoliciesOperator,
 )
-from airflow.providers.common.compat.sdk import DAG, task
+from airflow.providers.apache.polaris.operators.rbac import PolarisGrantPrivilegeOperator
+from airflow.providers.common.compat.sdk import DAG, TriggerRule, task
 
 ENV_ID = os.environ.get("SYSTEM_TESTS_ENV_ID", "default")
 DAG_ID = "example_polaris_policies"
-NAMESPACE = os.environ.get("POLARIS_NAMESPACE", "sales")
+CATALOG = f"maintenance_{ENV_ID}"
+BASE_LOCATION = os.environ.get("POLARIS_BASE_LOCATION", f"file:///tmp/polaris/{CATALOG}")
+NAMESPACE = "sales"
+TABLE = "orders"
 POLICY = f"snapshot_expiry_{ENV_ID}"
 
 with DAG(
@@ -54,9 +64,38 @@ with DAG(
     catchup=False,
     tags=["example", "polaris"],
 ) as dag:
+    create_catalog = PolarisCreateCatalogOperator(
+        task_id="create_catalog",
+        catalog={
+            "type": "INTERNAL",
+            "name": CATALOG,
+            "properties": {"default-base-location": BASE_LOCATION},
+            "storageConfigInfo": {"storageType": "FILE", "allowedLocations": [BASE_LOCATION]},
+        },
+    )
+    # The catalog's built-in catalog_admin role manages metadata only; tables need content rights.
+    grant_content = PolarisGrantPrivilegeOperator(
+        task_id="grant_content",
+        catalog_name=CATALOG,
+        catalog_role_name="catalog_admin",
+        grants={"type": "catalog", "privilege": "CATALOG_MANAGE_CONTENT"},
+    )
+
+    @task
+    def create_table() -> None:
+        from pyiceberg.schema import Schema
+        from pyiceberg.types import LongType, NestedField
+
+        iceberg = PolarisCatalogHook().get_iceberg_catalog(CATALOG)
+        iceberg.create_namespace_if_not_exists(NAMESPACE)
+        iceberg.create_table_if_not_exists(
+            f"{NAMESPACE}.{TABLE}", schema=Schema(NestedField(1, "id", LongType(), required=False))
+        )
+
     # [START howto_operator_polaris_create_policy]
     create_policy = PolarisCreatePolicyOperator(
         task_id="create_policy",
+        catalog=CATALOG,
         namespace=NAMESPACE,
         policy_name=POLICY,
         policy_type="system.snapshot-expiry",
@@ -72,6 +111,7 @@ with DAG(
     # [START howto_operator_polaris_attach_policy]
     attach_policy = PolarisAttachPolicyOperator(
         task_id="attach_policy",
+        catalog=CATALOG,
         namespace=NAMESPACE,
         policy_name=POLICY,
         target={"type": "namespace", "path": [NAMESPACE]},
@@ -81,6 +121,7 @@ with DAG(
     # [START howto_operator_polaris_get_applicable_policies]
     resolve_policies = PolarisGetApplicablePoliciesOperator(
         task_id="resolve_policies",
+        catalog=CATALOG,
         namespace=NAMESPACE,
         policy_types=["system.snapshot-expiry"],
         per_table=True,
@@ -96,17 +137,41 @@ with DAG(
     maintenance = run_maintenance.expand(item=resolve_policies.output)
     # [END howto_operator_polaris_get_applicable_policies]
 
+    @task
+    def check_resolved(items: list[dict[str, Any]]) -> None:
+        resolved = [(item["table"], item["policy"]["name"], item["policy"]["inherited"]) for item in items]
+        if resolved != [(TABLE, POLICY, True)]:
+            raise ValueError(f"Expected the namespace policy to apply to {TABLE!r}, got {resolved}")
+
     detach_policy = PolarisDetachPolicyOperator(
         task_id="detach_policy",
+        catalog=CATALOG,
         namespace=NAMESPACE,
         policy_name=POLICY,
         target={"type": "namespace", "path": [NAMESPACE]},
+        trigger_rule=TriggerRule.ALL_DONE,
     )
-    drop_policy = PolarisDropPolicyOperator(task_id="drop_policy", namespace=NAMESPACE, policy_name=POLICY)
+    drop_policy = PolarisDropPolicyOperator(
+        task_id="drop_policy",
+        catalog=CATALOG,
+        namespace=NAMESPACE,
+        policy_name=POLICY,
+        trigger_rule=TriggerRule.ALL_DONE,
+    )
 
-    create_policy >> attach_policy >> resolve_policies
-    maintenance >> detach_policy.as_teardown(setups=attach_policy)
-    detach_policy >> drop_policy.as_teardown(setups=create_policy)
+    @task(trigger_rule=TriggerRule.ALL_DONE)
+    def drop_table() -> None:
+        iceberg = PolarisCatalogHook().get_iceberg_catalog(CATALOG)
+        iceberg.purge_table(f"{NAMESPACE}.{TABLE}")
+        iceberg.drop_namespace(NAMESPACE)
+
+    delete_catalog = PolarisDeleteCatalogOperator(
+        task_id="delete_catalog", catalog_name=CATALOG, trigger_rule=TriggerRule.ALL_DONE
+    )
+
+    create_catalog >> grant_content >> create_table() >> create_policy >> attach_policy >> resolve_policies
+    [maintenance, check_resolved(resolve_policies.output)] >> detach_policy
+    detach_policy >> drop_policy >> drop_table() >> delete_catalog
 
     from tests_common.test_utils.watcher import watcher
 

@@ -14,3 +14,15 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
+"""Connection settings of the Polaris integration server (Breeze integration ``polaris``)."""
+
+from __future__ import annotations
+
+import os
+
+# Breeze serves the integration as http://polaris:8181; outside Breeze, point this at the server.
+URL = os.environ.get("POLARIS_INTEGRATION_URL", "http://polaris:8181")
+# The server's bootstrap credentials (POLARIS_BOOTSTRAP_CREDENTIALS in integration-polaris.yml).
+CLIENT_ID = "root"
+CLIENT_SECRET = "s3cr3t"
+REALM = "POLARIS"

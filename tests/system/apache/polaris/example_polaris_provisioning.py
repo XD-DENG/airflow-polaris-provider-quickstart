@@ -17,7 +17,7 @@
 """
 Provision a catalog with least-privilege access for one team, then tear it all down.
 
-Every step is idempotent, so the DAG can be re-run or retried safely. Requires a ``polaris_default``
+Every step is idempotent, so the Dag can be re-run or retried safely. Requires a ``polaris_default``
 connection whose principal can manage catalogs and roles (for example ``service_admin``).
 """
 
@@ -43,7 +43,7 @@ from airflow.providers.apache.polaris.operators.rbac import (
     PolarisDeletePrincipalRoleOperator,
     PolarisGrantPrivilegeOperator,
 )
-from airflow.providers.common.compat.sdk import DAG
+from airflow.providers.common.compat.sdk import DAG, TriggerRule
 
 ENV_ID = os.environ.get("SYSTEM_TESTS_ENV_ID", "default")
 DAG_ID = "example_polaris_provisioning"
@@ -111,25 +111,29 @@ with DAG(
     # [END howto_operator_polaris_grant]
 
     delete_catalog_role = PolarisDeleteCatalogRoleOperator(
-        task_id="delete_catalog_role", catalog_name=CATALOG, role_name="writer"
+        task_id="delete_catalog_role",
+        catalog_name=CATALOG,
+        role_name="writer",
+        trigger_rule=TriggerRule.ALL_DONE,
     )
     delete_principal_role = PolarisDeletePrincipalRoleOperator(
-        task_id="delete_principal_role", role_name=f"sales_etl_role_{ENV_ID}"
+        task_id="delete_principal_role",
+        role_name=f"sales_etl_role_{ENV_ID}",
+        trigger_rule=TriggerRule.ALL_DONE,
     )
     delete_principal = PolarisDeletePrincipalOperator(
-        task_id="delete_principal", principal_name=f"sales_etl_{ENV_ID}"
+        task_id="delete_principal",
+        principal_name=f"sales_etl_{ENV_ID}",
+        trigger_rule=TriggerRule.ALL_DONE,
     )
-    delete_catalog = PolarisDeleteCatalogOperator(task_id="delete_catalog", catalog_name=CATALOG)
+    delete_catalog = PolarisDeleteCatalogOperator(
+        task_id="delete_catalog", catalog_name=CATALOG, trigger_rule=TriggerRule.ALL_DONE
+    )
 
     create_catalog >> create_catalog_role
     create_principal >> create_principal_role >> assign_principal_role
     [create_catalog_role, assign_principal_role] >> assign_catalog_role >> grant
-    teardown = [
-        delete_catalog_role.as_teardown(setups=create_catalog_role),
-        delete_principal_role.as_teardown(setups=create_principal_role),
-        delete_principal.as_teardown(setups=create_principal),
-    ]
-    grant >> teardown >> delete_catalog.as_teardown(setups=create_catalog)
+    grant >> [delete_catalog_role, delete_principal_role, delete_principal] >> delete_catalog
 
     from tests_common.test_utils.watcher import watcher
 

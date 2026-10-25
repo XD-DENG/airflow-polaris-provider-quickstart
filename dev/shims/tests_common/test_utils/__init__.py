@@ -14,23 +14,3 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-"""
-Minimal stand-ins for ``tests_common`` fixtures, used only outside the Airflow source tree.
-
-``create_connection_without_db`` mirrors the fixture of the same name in Airflow's
-``tests_common.pytest_plugin``: it makes a connection resolvable through
-``BaseHook.get_connection`` without touching the metadata database, here by exposing it as an
-``AIRFLOW_CONN_<ID>`` environment variable (read by the environment-variables secrets backend).
-"""
-
-from __future__ import annotations
-
-import pytest
-
-
-@pytest.fixture
-def create_connection_without_db(monkeypatch):
-    def _create(connection):
-        monkeypatch.setenv(f"AIRFLOW_CONN_{connection.conn_id.upper()}", connection.as_json())
-
-    return _create

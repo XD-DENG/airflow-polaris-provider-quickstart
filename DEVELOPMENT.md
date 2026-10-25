@@ -29,21 +29,35 @@ uv pip install --python .venv/bin/python --no-sources --override dev/overrides.t
 .venv/bin/coverage run --source=src -m pytest -p no:cov && .venv/bin/coverage report
 ```
 
-Integration tests run against a real Polaris server in Docker:
+### Tests
+
+`tests/` is laid out exactly as `providers/apache/polaris/tests/` in the Airflow tree and is
+copied there unchanged: `tests/conftest.py` is Airflow's one-liner
+(`pytest_plugins = "tests_common.pytest_plugin"`), every source module has its
+`tests/unit/.../test_<module>.py` (as `test_project_structure.py` requires), and tests import
+helpers from `tests_common` as in Airflow. Outside the Airflow tree, `pytest.ini` puts
+`dev/shims` on the path, a minimal `tests_common` providing just what these tests use.
+
+Integration tests (`tests/integration`, marked `integration("polaris")`) run against a real
+Polaris. As in Airflow, they are skipped unless `INTEGRATION_POLARIS=true`:
 
 ```bash
-docker compose -f tests/integration/apache/polaris/docker-compose.yml up -d --wait
-POLARIS_INTEGRATION_URL=http://localhost:8181 .venv/bin/pytest tests/integration
-docker compose -f tests/integration/apache/polaris/docker-compose.yml down
+docker compose -f dev/integration/docker-compose.yml up -d --wait
+INTEGRATION_POLARIS=true POLARIS_INTEGRATION_URL=http://localhost:8181 .venv/bin/pytest tests/integration
 ```
 
-They are skipped unless `POLARIS_INTEGRATION_URL` is set.
+System tests (`tests/system`, the example Dags) run with `dag.test()` against the same server and
+need a metadata database:
 
-The compose file bootstraps realm `POLARIS` with `root` / `s3cr3t`; the test module docstring
-lists the variables that override them.
+```bash
+export AIRFLOW_HOME=$(mktemp -d) && .venv/bin/airflow db migrate
+AIRFLOW_CONN_POLARIS_DEFAULT='{"conn_type": "polaris", "host": "http://localhost:8181", "login": "root", "password": "s3cr3t", "extra": {"realm": "POLARIS"}}' \
+    .venv/bin/pytest tests/system
+docker compose -f dev/integration/docker-compose.yml down
+```
 
-The example DAGs in `tests/system/` are Airflow system tests: they import `tests_common`, which
-only exists in the Airflow tree, and run there against a live Polaris.
+The server bootstraps realm `POLARIS` with `root` / `s3cr3t`. Its port 8181 is also the
+quickstart's, so stop one before starting the other.
 
 ## Quickstart
 
@@ -59,6 +73,7 @@ Not copied into the Airflow tree (Airflow has its own equivalents):
 | `DEVELOPMENT.md`, `STATUS.md`, `ruff.toml` (copied from Airflow's root config), `mypy.ini`, `pytest.ini`, `.gitignore` | Root config and contributing docs |
 | `dev/generate_provider_info.py` | Breeze / prek `update-providers-dependencies` |
 | `dev/overrides.txt` | Not needed once `apache-polaris` 1.9.0 is released |
-| `tests/standalone_fixtures.py` (and the fallback in `tests/conftest.py`) | `tests_common.pytest_plugin` |
+| `dev/shims/tests_common/` | Airflow's `devel-common` (`tests_common`) |
 | `quickstart/` (Polaris quickstart + Airflow with this provider, demo DAGs) | None: a local demo |
-| `tests/integration/apache/polaris/docker-compose.yml` | `scripts/ci/docker-compose/integration-polaris.yml` (Breeze integration) |
+| `dev/integration/integration-polaris.yml` | Copy to `scripts/ci/docker-compose/integration-polaris.yml` (Breeze integration) |
+| `dev/integration/docker-compose.yml` | None: runs that integration's `polaris` service standalone |

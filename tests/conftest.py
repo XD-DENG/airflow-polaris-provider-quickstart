@@ -16,9 +16,4 @@
 # under the License.
 from __future__ import annotations
 
-try:
-    import tests_common  # noqa: F401  # Airflow source tree: use the shared test plugin.
-
-    pytest_plugins = "tests_common.pytest_plugin"
-except ImportError:  # Standalone repository: provide the few fixtures the tests rely on.
-    pytest_plugins = "standalone_fixtures"
+pytest_plugins = "tests_common.pytest_plugin"

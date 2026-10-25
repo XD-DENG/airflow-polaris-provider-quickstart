@@ -14,17 +14,16 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-
-# Standalone integration-test server; in the Airflow tree this becomes the Breeze integration
-# scripts/ci/docker-compose/integration-polaris.yml. Modeled on apache/polaris'
-# client/python/docker-compose.yml: in-memory persistence, bootstrap root credentials, FILE storage.
+# Breeze integration for the Apache Polaris provider. In the Airflow tree this file is
+# scripts/ci/docker-compose/integration-polaris.yml (started with `breeze --integration polaris`).
+# In-memory persistence, bootstrap root credentials and FILE storage, as in apache/polaris'
+# client/python/docker-compose.yml.
 ---
 services:
   polaris:
-    image: ${POLARIS_IMAGE:-apache/polaris:latest}
-    ports:
-      - "8181:8181"
-      - "8182:8182"
+    image: apache/polaris:1.8.0
+    labels:
+      breeze.description: "Integration required for Apache Polaris hooks and operators."
     environment:
       POLARIS_BOOTSTRAP_CREDENTIALS: POLARIS,root,s3cr3t
       polaris.realm-context.realms: POLARIS
@@ -35,7 +34,15 @@ services:
       polaris.features."SUPPORTED_CATALOG_STORAGE_TYPES": "[\"FILE\",\"S3\",\"GCS\",\"AZURE\"]"
       polaris.readiness.ignore-severe-issues: "true"
     healthcheck:
-      test: ["CMD", "curl", "http://localhost:8182/q/health"]
+      test: ["CMD", "curl", "--fail", "http://localhost:8182/q/health"]
       interval: 5s
       timeout: 10s
       retries: 20
+    restart: "on-failure"
+
+  airflow:
+    environment:
+      - INTEGRATION_POLARIS=true
+    depends_on:
+      polaris:
+        condition: service_healthy
