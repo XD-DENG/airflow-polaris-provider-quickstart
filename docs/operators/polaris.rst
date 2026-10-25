@@ -29,6 +29,13 @@ All operators:
 * are **idempotent** by default: creating something that exists, or deleting something that is
   gone, succeeds (``if_exists="skip"``, ``if_missing="skip"``; pass ``"fail"`` to raise instead),
   so tasks are safe to retry and DAGs safe to re-run;
+* **fail without retrying** on errors a retry cannot fix: a misconfigured connection, rejected
+  credentials, missing privileges (HTTP 403), a bad request or a missing entity. They raise
+  ``AirflowFailException``, so the task's ``retries`` are not spent waiting on a fix that needs a
+  person. Transient errors (network failures, server errors, rate limiting, concurrent updates)
+  are raised as usual and retried. Code calling the hooks directly can check the same
+  classification through the ``retryable`` attribute of
+  :class:`~airflow.providers.apache.polaris.exceptions.PolarisError`;
 * accept Polaris entities as plain dicts in Polaris's JSON shape, and all of their arguments are
   templated;
 * return only JSON-serializable, non-secret values.

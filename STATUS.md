@@ -15,9 +15,10 @@ Last updated: 2026-10-22.
 | Operators | 20 idempotent operators for catalogs, principals, RBAC and policies, incl. `PolarisGetApplicablePoliciesOperator(per_table=True)` | `a440ff3` |
 | Tests | Unit tests run the real SDK against an in-process fake Polaris; DAG serialization of every operator; integration tests + docker-compose for a real Polaris; two example DAGs written as system tests | `a440ff3`, `d116db0` |
 | Quickstart | `quickstart/`: upstream Polaris quickstart (verbatim) + overlay adding Airflow 3.3.2 with this provider, `polaris_quickstart` connection (named explicitly in the DAGs) and two demo DAGs (RBAC provisioning; policy-driven maintenance plan) | `1918c26`; compat fix `fb353fc` |
+| Fail fast | Operators fail without retries on errors a retry cannot fix (connection config, rejected credentials, 403, 400, 404); transient errors keep Airflow's retries. `PolarisError.retryable` exposes the classification to hook users | see git log |
 | Docs | `connections.rst` (auth, fields, troubleshooting), `operators/polaris.rst` (how-to with included snippets), `index.rst` | `8b2733d` |
 
-Checks at last update: 113 unit tests pass, 96% coverage; ruff (Airflow's root config), mypy and
+Checks at last update: 137 unit tests pass, 96% coverage; ruff (Airflow's root config), mypy and
 the `provider.yaml` schema / `get_provider_info.py` check are clean.
 
 ## Differences from the proposal

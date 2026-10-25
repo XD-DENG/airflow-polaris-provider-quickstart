@@ -30,6 +30,7 @@ from airflow.providers.apache.polaris.exceptions import (
     PolarisAuthenticationError,
     PolarisConflictError,
     PolarisConnectionError,
+    PolarisError,
     PolarisForbiddenError,
     PolarisNotFoundError,
 )
@@ -261,8 +262,26 @@ class TestTokens:
         hook = PolarisHook(polaris_conn(oauth2_server_uri="http://127.0.0.1:9/tok", timeout=2))
         with pytest.raises(
             PolarisAuthenticationError, match="Token request to http://127.0.0.1:9/tok failed"
-        ):
+        ) as info:
             hook.get_token()
+        assert info.value.retryable  # the endpoint may come back
+
+    @pytest.mark.parametrize(
+        ("response", "retryable"),
+        [
+            ((400, {"error": "invalid_client"}), False),
+            ((401, {"error": "unauthorized_client"}), False),
+            (_error(404, "Missing or invalid realm", "MissingOrInvalidRealm"), False),
+            ((501, None), False),
+            ((503, None), True),
+            ((429, None), True),
+        ],
+    )
+    def test_token_error_retryable(self, fake_polaris, polaris_conn, response, retryable):
+        fake_polaris.route("POST", TOKEN_PATH, response)
+        with pytest.raises(PolarisAuthenticationError) as info:
+            PolarisHook(polaris_conn()).get_token()
+        assert info.value.retryable is retryable
 
 
 class TestCall:
@@ -347,6 +366,27 @@ class TestCall:
         with pytest.raises(error_cls, match=match) as info:
             PolarisManagementHook(polaris_conn()).get_catalog("c1")
         assert type(info.value) is error_cls
+
+    @pytest.mark.parametrize(
+        ("response", "retryable"),
+        [
+            (_error(400, "bad", "BadRequestException"), False),
+            (_error(401, "expired", "NotAuthorizedException"), False),
+            (_error(403, "not authorized", "ForbiddenException"), False),
+            (_error(404, "Catalog not found", "NotFoundException"), False),
+            (_error(409, "changed", "CommitFailedException"), True),
+            (_error(500, "boom", "ServiceFailureException"), True),
+            (_error(503, "busy", "ServiceUnavailableException"), True),
+        ],
+    )
+    def test_error_retryable(self, fake_polaris, polaris_conn, response, retryable):
+        fake_polaris.route("GET", f"{MGMT}/catalogs/c1", response)
+        with pytest.raises(PolarisError) as info:
+            PolarisManagementHook(polaris_conn()).get_catalog("c1")
+        assert info.value.retryable is retryable
+
+    def test_connection_errors_are_not_retryable(self):
+        assert PolarisConnectionError("bad host").retryable is False
 
     def test_get_conn_returns_management_api(self, polaris_conn):
         hook = PolarisHook(polaris_conn())

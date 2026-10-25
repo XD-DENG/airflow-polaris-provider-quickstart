@@ -72,6 +72,7 @@ from airflow.providers.apache.polaris.exceptions import (
     PolarisConnectionError,
     PolarisForbiddenError,
     PolarisNotFoundError,
+    is_retryable_status,
 )
 from airflow.providers.common.compat.sdk import BaseHook, mask_secret
 
@@ -444,10 +445,14 @@ class PolarisHook(BaseHook):
                 verify=config.verify,
             )
         except requests.RequestException as e:
-            raise PolarisAuthenticationError(f"Token request to {config.token_url} failed: {e}") from e
+            raise PolarisAuthenticationError(
+                f"Token request to {config.token_url} failed: {e}", retryable=True
+            ) from e
 
         if response.status_code != 200:
-            raise PolarisAuthenticationError(self._token_error_message(response))
+            raise PolarisAuthenticationError(
+                self._token_error_message(response), retryable=is_retryable_status(response.status_code)
+            )
         try:
             payload = response.json()
             token = payload["access_token"]

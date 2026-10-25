@@ -25,7 +25,16 @@ from apache_polaris.sdk.catalog.models.policy import Policy
 from apache_polaris.sdk.catalog.models.table_identifier import TableIdentifier
 from apache_polaris.sdk.management import Catalog, CatalogRole, Principal, PrincipalRole
 
+from airflow.providers.apache.polaris.exceptions import (
+    PolarisApiError,
+    PolarisAuthenticationError,
+    PolarisConflictError,
+    PolarisConnectionError,
+    PolarisForbiddenError,
+    PolarisNotFoundError,
+)
 from airflow.providers.apache.polaris.hooks.polaris import PolarisCatalogHook, PolarisManagementHook
+from airflow.providers.apache.polaris.operators.base import PolarisBaseOperator
 from airflow.providers.apache.polaris.operators.catalog import (
     PolarisCreateCatalogOperator,
     PolarisDeleteCatalogOperator,
@@ -54,6 +63,7 @@ from airflow.providers.apache.polaris.operators.rbac import (
     PolarisRevokePrincipalRoleOperator,
     PolarisRevokePrivilegeOperator,
 )
+from airflow.providers.common.compat.sdk import AirflowFailException
 
 CATALOG = {
     "type": "INTERNAL",
@@ -98,6 +108,53 @@ class TestBase:
         assert PolarisDropPolicyOperator(task_id="t", namespace="n", policy_name="p").polaris_conn_id == (
             "polaris_default"
         )
+
+
+class TestFailWithoutRetry:
+    @pytest.mark.parametrize(
+        "error",
+        [
+            PolarisForbiddenError(403, "Principal 'p' is not authorized for op CREATE_CATALOG"),
+            PolarisNotFoundError(404, "Catalog does not exist"),
+            PolarisApiError(400, "Invalid catalog"),
+            PolarisAuthenticationError("Token request failed with HTTP 401. Check Client ID."),
+            PolarisConnectionError("Host is empty"),
+        ],
+    )
+    def test_permanent_errors_fail_the_task_without_retry(self, mgmt, error):
+        mgmt["create_catalog"].side_effect = error
+        with pytest.raises(AirflowFailException, match="Not retrying") as info:
+            PolarisCreateCatalogOperator(task_id="t", catalog=CATALOG).execute({})
+        assert str(error) in str(info.value)
+        assert ". Not retrying" in str(info.value)  # one sentence break, with or without a final period
+        assert ".. Not retrying" not in str(info.value)
+        assert info.value.__cause__ is error
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            PolarisApiError(503, "Service unavailable"),
+            PolarisConflictError(409, "Concurrent update"),
+            PolarisAuthenticationError("Token endpoint unreachable", retryable=True),
+        ],
+    )
+    def test_transient_errors_are_raised_for_retries(self, mgmt, error):
+        mgmt["create_catalog"].side_effect = error
+        with pytest.raises(type(error)) as info:
+            PolarisCreateCatalogOperator(task_id="t", catalog=CATALOG, if_exists="fail").execute({})
+        assert info.value is error
+
+    def test_other_errors_are_untouched(self, cat):
+        with pytest.raises(ValueError, match="per_table"):
+            PolarisGetApplicablePoliciesOperator(task_id="t", table="x", per_table=True).execute({})
+
+    def test_applies_to_every_subclass(self):
+        class MyOperator(PolarisBaseOperator):
+            def execute(self, context):
+                raise PolarisForbiddenError(403, "denied")
+
+        with pytest.raises(AirflowFailException, match="denied"):
+            MyOperator(task_id="t").execute({})
 
 
 class TestCatalogOperators:

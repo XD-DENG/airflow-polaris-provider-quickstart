@@ -18,13 +18,33 @@
 
 from __future__ import annotations
 
-from functools import cached_property
+from collections.abc import Callable
+from functools import cached_property, wraps
 from typing import Any, ClassVar, Generic, TypeVar
 
+from airflow.providers.apache.polaris.exceptions import PolarisError
 from airflow.providers.apache.polaris.hooks.polaris import PolarisHook
-from airflow.providers.common.compat.sdk import BaseOperator
+from airflow.providers.common.compat.sdk import AirflowFailException, BaseOperator
 
 HookT = TypeVar("HookT", bound=PolarisHook)
+
+
+def _fail_without_retry(execute: Callable[..., Any]) -> Callable[..., Any]:
+    """Turn Polaris errors that a retry cannot fix into ``AirflowFailException``."""
+
+    @wraps(execute)
+    def wrapper(self: BaseOperator, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return execute(self, *args, **kwargs)
+        except PolarisError as e:
+            if e.retryable:
+                raise
+            message = str(e).rstrip()
+            if not message.endswith("."):
+                message += "."
+            raise AirflowFailException(f"{message} Not retrying: a retry cannot fix this error.") from e
+
+    return wrapper
 
 
 class PolarisBaseOperator(BaseOperator, Generic[HookT]):
@@ -33,10 +53,20 @@ class PolarisBaseOperator(BaseOperator, Generic[HookT]):
 
     Operators return only JSON-serializable, non-secret values, so their results are safe in XCom.
 
+    Errors a retry cannot fix (a misconfigured connection, rejected credentials, missing privileges,
+    a bad request or a missing entity) fail the task immediately, without using its retries.
+    Transient errors (network failures, server errors, conflicts) are raised as usual, so the
+    task's retries apply.
+
     :param polaris_conn_id: :ref:`Polaris connection id <howto/connection:polaris>`.
     """
 
     hook_class: ClassVar[type[PolarisHook]] = PolarisHook
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        if "execute" in cls.__dict__:
+            cls.execute = _fail_without_retry(cls.__dict__["execute"])  # type: ignore[method-assign]
 
     def __init__(self, *, polaris_conn_id: str = PolarisHook.default_conn_name, **kwargs: Any) -> None:
         super().__init__(**kwargs)

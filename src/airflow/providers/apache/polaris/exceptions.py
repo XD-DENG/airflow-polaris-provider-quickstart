@@ -19,21 +19,49 @@
 from __future__ import annotations
 
 
+def is_retryable_status(status: int) -> bool:
+    """
+    Whether a request that failed with this HTTP status may succeed when simply sent again.
+
+    Server errors (5xx, except 501 Not Implemented), timeouts (408), rate limiting (429) and
+    conflicts (409, e.g. a concurrent update) are retryable. Other client errors (bad request,
+    unauthenticated, forbidden, not found) are not: the request or the access has to change first.
+    """
+    return status in (408, 409, 429) or (status >= 500 and status != 501)
+
+
 class PolarisError(Exception):
     """
     Base class for errors raised by the Apache Polaris provider.
 
     Not an ``AirflowException`` subclass, matching recent providers: callers catch provider
     errors through this base, and the exceptions carry no Airflow task-state semantics.
+
+    ``retryable`` tells whether retrying the same call could succeed. Operators fail their task
+    without retries when it is false; code calling the hooks directly can check it the same way.
     """
+
+    retryable: bool = True
 
 
 class PolarisConnectionError(PolarisError):
     """A ``polaris`` connection is misconfigured; detected locally before any network call."""
 
+    retryable = False
+
 
 class PolarisAuthenticationError(PolarisError):
-    """Getting a token failed, or Polaris rejected the token, the realm or the principal's roles."""
+    """
+    Getting a token failed, or Polaris rejected the token, the realm or the principal's roles.
+
+    :param message: What failed and what to check.
+    :param retryable: True when the failure may be transient (the token endpoint was unreachable
+        or returned a server error); false when credentials, scope or realm were rejected.
+    """
+
+    def __init__(self, message: str, *, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.retryable = retryable
 
 
 class PolarisApiError(PolarisError):
@@ -50,6 +78,7 @@ class PolarisApiError(PolarisError):
         self.status = status
         self.message = message
         self.error_type = error_type
+        self.retryable = is_retryable_status(status)
 
 
 class PolarisForbiddenError(PolarisApiError):
