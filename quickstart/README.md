@@ -1,0 +1,86 @@
+# Quickstart: Polaris + Airflow with this provider
+
+Runs the [Apache Polaris quickstart](https://polaris.apache.org/) (Polaris + RustFS for S3
+storage, with a catalog, principal and roles created for you) plus an Airflow 3.3.2 instance that
+has this provider installed and a ready-to-use `polaris_default` connection.
+
+| File | What it is |
+|---|---|
+| `docker-compose.yml` | **Verbatim copy** of upstream's `site/content/guides/quickstart/docker-compose.yml` (apache/polaris `main`, last changed in `a324e7776`). Do not edit; re-copy to update. |
+| `docker-compose.airflow.yml` | Overlay: adds the `airflow` service, and makes upstream's `bucket-setup` step tolerate an existing bucket so `up` can be re-run. |
+| `Dockerfile` | `apache/airflow:3.3.2` + this provider (built from the repository) + `apache-polaris` 1.8.0 + `pyiceberg`, installed against Airflow's 3.3.2 constraints. |
+| `dags/` | Demo DAGs, mounted into Airflow. |
+
+## Run
+
+From this directory:
+
+```bash
+docker compose -p polaris-quickstart -f docker-compose.yml -f docker-compose.airflow.yml up -d --build --wait
+```
+
+The project name `polaris-quickstart` matches upstream's command, so if you already started the
+upstream quickstart, this adds Airflow to the running stack instead of starting a second one.
+
+| Service | URL |
+|---|---|
+| Airflow UI | http://localhost:8080 (no login: local quickstart, every user is an admin) |
+| Polaris APIs | http://localhost:8181/api/catalog/v1, http://localhost:8181/api/management/v1 |
+| RustFS console | http://localhost:9001 (`polaris_root` / `polaris_pass`) |
+
+Stop, keeping data: `docker compose -p polaris-quickstart -f docker-compose.yml -f docker-compose.airflow.yml stop`.
+Remove everything: same command with `down -v`.
+
+## What is pre-configured
+
+`polaris_default` connection (set by `AIRFLOW_CONN_POLARIS_DEFAULT`): the quickstart's `root`
+principal, realm `POLARIS`, `default_catalog=quickstart_catalog`, reaching Polaris at
+`http://polaris:8181` on the compose network. **Admin → Connections → Test** should report
+"Authenticated and read the config of catalog 'quickstart_catalog'."
+
+The variables upstream's file uses (`ROOT_CLIENT_ID`, `ROOT_CLIENT_SECRET`, `POLARIS_REALM`,
+`CATALOG_NAME`) also flow into the Airflow connection, so overriding them keeps both in sync.
+
+## Demo DAGs
+
+Both are idempotent: run them as often as you like.
+
+**`polaris_quickstart_access`**: gives an `analyst` principal read-only access to the catalog
+through Polaris's two-level RBAC: principal `analyst` → principal role `analyst_role` → catalog
+role `reader` → `NAMESPACE_LIST`, `TABLE_LIST`, `TABLE_READ_PROPERTIES`, `TABLE_READ_DATA`.
+The last task logs the grants. (`analyst` is meant for an external identity provider; the
+provider never returns client secrets.)
+
+**`polaris_quickstart_table_maintenance`**: policy-driven table maintenance.
+
+1. Lets `root` create tables and policies: `root`'s built-in roles (`service_admin`,
+   `catalog_admin`) manage metadata but not data, so the DAG creates a `table_maintainer` catalog
+   role with `CATALOG_MANAGE_CONTENT` and assigns it to `service_admin`.
+2. Creates namespace `sales` with tables `customers` and `orders` (pyiceberg, through the
+   connection).
+3. Declares snapshot expiry in Polaris: `keep-7-days` on the namespace, overridden by
+   `keep-30-days` on `sales.orders`.
+4. Asks Polaris which policy applies to each table, then runs one mapped task per table that logs
+   the Iceberg procedure a Spark job would run, for example:
+
+   ```
+   customers: policy 'keep-7-days' (inherited) -> CALL quickstart_catalog.system.expire_snapshots(table => 'sales.customers', older_than => TIMESTAMP '...', retain_last => 10)
+   orders: policy 'keep-30-days' (attached to the table) -> CALL quickstart_catalog.system.expire_snapshots(table => 'sales.orders', older_than => TIMESTAMP '...')
+   ```
+
+   Change a policy in Polaris and re-run: the plan follows. Nothing is executed, because the
+   quickstart has no Spark.
+
+## Notes
+
+- **Polaris SDK 1.8.0:** the provider requires `apache-polaris>=1.9.0`, which is not released yet,
+  so the image installs 1.8.0 and the provider with `--no-deps`. 1.8.0's pydantic and boto3 ranges
+  match Airflow 3.3.2's pins, so nothing in the image changes version. Switch to a normal install
+  once 1.9.0 is on PyPI.
+- **`common-compat`:** the provider needs `apache-airflow-providers-common-compat>=1.22.0`;
+  Airflow 3.3.2's constraints pin 1.19.0, so the Dockerfile lifts that one pin.
+- **Code changes** to the provider need a rebuild (`up -d --build airflow`); DAG changes are picked
+  up live from `dags/`.
+- **Writing table data** from Airflow is not set up: the catalog's storage endpoint for clients is
+  `http://localhost:9000`, which inside the Airflow container is not RustFS. Creating tables works
+  because Polaris writes table metadata itself.

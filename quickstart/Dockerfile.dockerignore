@@ -1,0 +1,9 @@
+# Build context is the repository root; send only what the image needs.
+*
+!pyproject.toml
+!README.rst
+!LICENSE
+!NOTICE
+!provider.yaml
+!src/
+**/__pycache__

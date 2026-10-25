@@ -45,6 +45,11 @@ lists the variables that override them.
 The example DAGs in `tests/system/` are Airflow system tests: they import `tests_common`, which
 only exists in the Airflow tree, and run there against a live Polaris.
 
+## Quickstart
+
+`quickstart/` runs the upstream Polaris quickstart plus Airflow 3.3.2 with this provider and two
+demo DAGs; see `quickstart/README.md`.
+
 ## Standalone-only files
 
 Not copied into the Airflow tree (Airflow has its own equivalents):
@@ -55,4 +60,5 @@ Not copied into the Airflow tree (Airflow has its own equivalents):
 | `dev/generate_provider_info.py` | Breeze / prek `update-providers-dependencies` |
 | `dev/overrides.txt` | Not needed once `apache-polaris` 1.9.0 is released |
 | `tests/standalone_fixtures.py` (and the fallback in `tests/conftest.py`) | `tests_common.pytest_plugin` |
+| `quickstart/` (Polaris quickstart + Airflow with this provider, demo DAGs) | None: a local demo |
 | `tests/integration/apache/polaris/docker-compose.yml` | `scripts/ci/docker-compose/integration-polaris.yml` (Breeze integration) |
