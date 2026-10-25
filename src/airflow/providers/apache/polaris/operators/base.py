@@ -73,7 +73,7 @@ class PolarisBaseOperator(BaseOperator):
         self.polaris_conn_id = polaris_conn_id
 
 
-class PolarisManagementOperator(PolarisBaseOperator):
+class PolarisManagementBaseOperator(PolarisBaseOperator):
     """Base class for operators that use the Management API."""
 
     @cached_property
@@ -82,7 +82,7 @@ class PolarisManagementOperator(PolarisBaseOperator):
         return PolarisManagementHook(polaris_conn_id=self.polaris_conn_id)
 
 
-class PolarisCatalogOperator(PolarisBaseOperator):
+class PolarisCatalogBaseOperator(PolarisBaseOperator):
     """Base class for operators that use the Polaris catalog APIs."""
 
     @cached_property

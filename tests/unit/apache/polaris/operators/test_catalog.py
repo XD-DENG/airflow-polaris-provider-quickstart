@@ -62,7 +62,7 @@ class TestCatalogOperators:
         management_hook.delete_catalog.assert_called_once_with("analytics", if_missing="skip")
 
     def test_template_fields(self):
-        assert set(PolarisCreateCatalogOperator.template_fields) == {"catalog", "polaris_conn_id"}
+        assert set(PolarisCreateCatalogOperator.template_fields) == {"catalog"}
         assert "storage_config_info" in PolarisUpdateCatalogOperator.template_fields
 
 

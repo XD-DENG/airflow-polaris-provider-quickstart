@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any
 
 from airflow.providers.apache.polaris.exceptions import PolarisInvalidArgumentError
 from airflow.providers.apache.polaris.hooks.polaris import IfMissing, IfPolicyExists, namespace_parts
-from airflow.providers.apache.polaris.operators.base import PolarisCatalogOperator
+from airflow.providers.apache.polaris.operators.base import PolarisCatalogBaseOperator
 
 if TYPE_CHECKING:
     from apache_polaris.sdk.catalog.models.applicable_policy import ApplicablePolicy
@@ -68,7 +68,7 @@ def policy_to_dict(policy: Policy | ApplicablePolicy) -> dict[str, Any]:
     return result
 
 
-class PolarisCreatePolicyOperator(PolarisCatalogOperator):
+class PolarisCreatePolicyOperator(PolarisCatalogBaseOperator):
     """
     Create a policy in a namespace, or bring an existing one up to date.
 
@@ -96,7 +96,6 @@ class PolarisCreatePolicyOperator(PolarisCatalogOperator):
         "content",
         "description",
         "catalog",
-        "polaris_conn_id",
     )
     template_fields_renderers = {"content": "json"}
 
@@ -134,7 +133,7 @@ class PolarisCreatePolicyOperator(PolarisCatalogOperator):
         return policy_to_dict(policy)
 
 
-class PolarisDropPolicyOperator(PolarisCatalogOperator):
+class PolarisDropPolicyOperator(PolarisCatalogBaseOperator):
     """
     Drop a policy.
 
@@ -148,7 +147,7 @@ class PolarisDropPolicyOperator(PolarisCatalogOperator):
     :return: ``True`` if dropped, ``False`` if it did not exist.
     """
 
-    template_fields: Sequence[str] = ("namespace", "policy_name", "catalog", "polaris_conn_id")
+    template_fields: Sequence[str] = ("namespace", "policy_name", "catalog")
 
     def __init__(
         self,
@@ -177,7 +176,7 @@ class PolarisDropPolicyOperator(PolarisCatalogOperator):
         )
 
 
-class PolarisAttachPolicyOperator(PolarisCatalogOperator):
+class PolarisAttachPolicyOperator(PolarisCatalogBaseOperator):
     """
     Attach a policy to a catalog, namespace or table. Re-attaching the same policy is a no-op.
 
@@ -203,7 +202,6 @@ class PolarisAttachPolicyOperator(PolarisCatalogOperator):
         "target",
         "parameters",
         "catalog",
-        "polaris_conn_id",
     )
     template_fields_renderers = {"target": "json", "parameters": "json"}
 
@@ -230,7 +228,7 @@ class PolarisAttachPolicyOperator(PolarisCatalogOperator):
         )
 
 
-class PolarisDetachPolicyOperator(PolarisCatalogOperator):
+class PolarisDetachPolicyOperator(PolarisCatalogBaseOperator):
     """
     Detach a policy from a catalog, namespace or table.
 
@@ -247,7 +245,7 @@ class PolarisDetachPolicyOperator(PolarisCatalogOperator):
     :return: ``True`` if detached, ``False`` if it was not attached.
     """
 
-    template_fields: Sequence[str] = ("namespace", "policy_name", "target", "catalog", "polaris_conn_id")
+    template_fields: Sequence[str] = ("namespace", "policy_name", "target", "catalog")
     template_fields_renderers = {"target": "json"}
 
     def __init__(
@@ -273,7 +271,7 @@ class PolarisDetachPolicyOperator(PolarisCatalogOperator):
         )
 
 
-class PolarisGetApplicablePoliciesOperator(PolarisCatalogOperator):
+class PolarisGetApplicablePoliciesOperator(PolarisCatalogBaseOperator):
     """
     Resolve the policies in effect on a catalog, namespace or table (inheritance applied by Polaris).
 
@@ -301,7 +299,7 @@ class PolarisGetApplicablePoliciesOperator(PolarisCatalogOperator):
     :param polaris_conn_id: :ref:`Polaris connection id <howto/connection:polaris>`.
     """
 
-    template_fields: Sequence[str] = ("catalog", "namespace", "table", "policy_types", "polaris_conn_id")
+    template_fields: Sequence[str] = ("catalog", "namespace", "table", "policy_types")
 
     def __init__(
         self,
@@ -315,9 +313,9 @@ class PolarisGetApplicablePoliciesOperator(PolarisCatalogOperator):
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
-        if per_table and table:
+        if per_table and table is not None:
             raise ValueError("Pass either table or per_table=True, not both.")
-        if (per_table or table) and not namespace:
+        if (per_table or table is not None) and namespace is None:
             raise ValueError("namespace is required with table or per_table=True.")
         self.catalog = catalog
         self.namespace = namespace

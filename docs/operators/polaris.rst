@@ -34,11 +34,14 @@ All operators:
   ``AirflowFailException``, so the task's ``retries`` are not spent waiting on a fix that needs a
   person. An entity that already exists (with ``if_exists="fail"``) and a conflicting policy
   attachment count as such errors too. Transient errors (network failures, server errors, rate
-  limiting, concurrent updates) are raised as usual and retried. Code calling the hooks directly can check the same
-  classification through the ``retryable`` attribute of
+  limiting, concurrent updates) are raised as usual and retried. Code calling the hooks directly
+  can check the same classification through the ``retryable`` attribute of
   :class:`~airflow.providers.apache.polaris.exceptions.PolarisError`;
-* accept Polaris entities as plain dicts in Polaris's JSON shape, and all of their arguments are
-  templated;
+* accept Polaris entities as plain dicts in Polaris's JSON shape. The names and definitions they
+  act on (catalog, namespace, role, principal, policy, grants, properties, targets) are templated;
+  ``polaris_conn_id`` and the behaviour switches (``if_exists``, ``if_missing``, ``cascade``, ...)
+  are not. Fields that take a dict or list need ``render_template_as_native_obj=True`` on the Dag
+  when they come from a template;
 * return only JSON-serializable, non-secret values.
 
 Catalogs
