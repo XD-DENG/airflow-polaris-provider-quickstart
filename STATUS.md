@@ -30,7 +30,7 @@ the `provider.yaml` schema / `get_provider_info.py` check are clean.
 | `PolarisAssignRoleOperator` | Split into `PolarisAssignPrincipalRoleOperator` and `PolarisAssignCatalogRoleOperator` | The two RBAC levels take different arguments |
 | (not listed) | Added `Delete…`/`Revoke…` operators and `PolarisDropPolicyOperator` | Teardown for provisioning (use case U2) |
 
-The Proposal and TODO still list the rotate operator and the single assign operator; they need syncing.
+The Proposal (§5) and TODO were synced with these differences on 2026-10-22.
 
 ## Findings during implementation
 
@@ -69,5 +69,5 @@ file uses port 8181, like the quickstart; stop one before starting the other.
 ## Open items
 
 - [ ] Integration logo for `provider.yaml`, sourced from the Polaris project.
-- [ ] Sync the Proposal and TODO with the differences above.
+- [x] Sync the Proposal and TODO with the differences above (2026-10-22).
 - [ ] Phase 2: maintenance helpers (`to_spark_sql`, `to_trino_sql`, Proposal §5.4.1) and the access-as-code operator.
