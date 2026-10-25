@@ -86,13 +86,73 @@ quickstart's, so stop one before starting the other.
 `quickstart/` runs the upstream Polaris quickstart plus Airflow 3.3.2 with this provider and six
 demo Dags; see `quickstart/README.md`.
 
+## Design notes
+
+Decisions a reviewer may wonder about, and why the code looks the way it does.
+
+### Scope
+
+The provider manages everything a Polaris catalog defines: catalogs, principals, principal and
+catalog roles, grants, namespaces, table definitions, policies and notifications, plus helpers
+that configure pyiceberg, Spark and Trino with the connection's auth. It never reads or writes
+table data; that stays with pyiceberg and the engines. Deliberately left out:
+
+| Not included | Why |
+|---|---|
+| Generic-table operators | Generic tables are still beta in Polaris |
+| Returning a new principal's client secret, and a rotate-credentials operator | The provider never hands secrets to task code, XCom or logs. `PolarisCreatePrincipalOperator` masks and discards the secret Polaris returns, and a rotation would leave a new secret nobody can read. The docs say how to issue credentials out of band |
+
+The RBAC operators are split by level (`PolarisAssignPrincipalRoleOperator`,
+`PolarisAssignCatalogRoleOperator`, ...) because the two levels take different arguments, and
+every create/assign/grant operator has a matching delete/revoke one for teardown.
+
+### Behaviour
+
+- **Fail fast:** operators turn errors a retry cannot fix (connection config, invalid
+  arguments, rejected credentials, 400, 403, 404, "already exists") into
+  `AirflowFailException`, so the task's retries are not spent; transient errors keep them.
+  `PolarisError.retryable` exposes the same classification to code using the hooks.
+- **pyiceberg auth:** for `internal` connections, `get_iceberg_catalog()` uses pyiceberg's
+  `credential` flow, not its newer `auth: oauth2` block, which requests tokens without the
+  catalog session's headers: the realm header would not reach Polaris's token endpoint.
+
+### Upstream workarounds
+
+Each is covered by unit and integration tests. Remove the workaround once the fix is released.
+
+- **SDK drops `spec-id` and `order-id`** from create-table requests (read-only in the Iceberg
+  OpenAPI spec), but Polaris requires them; partitioned or sorted tables failed with a bare HTTP
+  400.
+- **SDK models reject Iceberg v3 field defaults** (`initial-default`, `write-default`), in
+  requests and in responses, although Polaris accepts them.
+- **SDK models drop the connection details of federated catalogs** (`remoteCatalogName`,
+  authentication parameters).
+- **SDK cannot build `TableUpdate` / `TableRequirement` from dicts** (subtype fields are lost).
+- **Polaris 1.8 answers 409 "Concurrent modification"** to a namespace properties request that
+  both sets and removes keys, after applying only the updates.
+
+So create-table and catalog bodies are sent as given (`_Verbatim*Request`), table responses are
+read as Iceberg REST JSON (`_call_json`; the table methods return dicts), table commits build the
+concrete update models, and namespace updates and removals go in two requests.
+
+### Not verified yet
+
+- The docs were checked with docutils, not a Sphinx build in the Airflow tree.
+- The provider requires `apache-polaris>=1.9.0`, which is not released; everything here runs
+  against 1.8.0 (`dev/overrides.txt`).
+
+### Later
+
+- Maintenance helpers that turn applicable policies into Spark or Trino procedure calls, and an
+  access-as-code operator.
+
 ## Standalone-only files
 
 Not copied into the Airflow tree (Airflow has its own equivalents):
 
 | File | Airflow equivalent |
 |---|---|
-| `DEVELOPMENT.md`, `STATUS.md`, `ruff.toml` (copied from Airflow's root config), `mypy.ini`, `pytest.ini`, `.gitignore` | Root config and contributing docs |
+| `DEVELOPMENT.md`, `ruff.toml` (copied from Airflow's root config), `mypy.ini`, `pytest.ini`, `.gitignore` | Root config and contributing docs |
 | `dev/generate_provider_info.py` | Breeze / prek `update-providers-dependencies` |
 | `dev/overrides.txt` | Not needed once `apache-polaris` 1.9.0 is released |
 | `dev/shims/tests_common/` | Airflow's `devel-common` (`tests_common`) |
