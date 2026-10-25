@@ -51,9 +51,8 @@ from airflow.sdk import dag, task
 CATALOG = os.environ.get("POLARIS_QUICKSTART_CATALOG", "quickstart_catalog")
 
 # Every Polaris task authenticates through this Airflow Connection, which holds Polaris's URL,
-# the client ID and secret, and the realm. It is defined in docker-compose.airflow.yml as the
-# environment variable AIRFLOW_CONN_POLARIS_QUICKSTART (Airflow reads connections from variables
-# named AIRFLOW_CONN_<ID>), so it does not appear under Admin -> Connections in the UI.
+# the client ID and secret, and the realm. See it under Admin -> Connections in the Airflow UI;
+# docker-compose.airflow.yml creates it when Airflow starts.
 POLARIS_CONN_ID = "polaris_quickstart"
 NAMESPACE = "sales"
 EXPIRY = "system.snapshot-expiry"

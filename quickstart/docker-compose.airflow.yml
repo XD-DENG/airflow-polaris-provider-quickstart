@@ -37,7 +37,25 @@ services:
       context: ..
       dockerfile: quickstart/Dockerfile
     image: airflow-polaris-quickstart:3.3.2
-    command: standalone
+    # Before starting Airflow, create the Airflow Connection `polaris_quickstart` that the demo
+    # DAGs use, in Airflow's database, so it is listed under Admin -> Connections. It holds the
+    # quickstart's root principal, realm and catalog (same variables and defaults as
+    # docker-compose.yml); Polaris is reached on the compose network, not localhost. It is only
+    # created if missing, so edits made in the UI survive a restart. The database lives in the
+    # container, so recreating the container (e.g. after changing these variables) starts fresh.
+    command:
+      - bash
+      - -c
+      - >-
+        airflow db migrate &&
+        (airflow connections get polaris_quickstart > /dev/null 2>&1 ||
+        airflow connections add polaris_quickstart
+        --conn-type polaris
+        --conn-host http://polaris:8181
+        --conn-login '${ROOT_CLIENT_ID:-root}'
+        --conn-password '${ROOT_CLIENT_SECRET:-s3cr3t}'
+        --conn-extra '{"realm": "${POLARIS_REALM:-POLARIS}", "default_catalog": "${CATALOG_NAME:-quickstart_catalog}"}') &&
+        exec airflow standalone
     ports:
       # Airflow UI and API
       - "8080:8080"
@@ -50,17 +68,8 @@ services:
       AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "True"
       AIRFLOW__CORE__LOAD_EXAMPLES: "False"
       AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "False"
-      # The Airflow Connection `polaris_quickstart` that the demo DAGs use (Airflow reads
-      # AIRFLOW_CONN_<ID> variables as connections). It holds the quickstart's root principal,
-      # realm and catalog (same variables and defaults as docker-compose.yml). Polaris is reached
-      # on the compose network, not localhost.
-      AIRFLOW_CONN_POLARIS_QUICKSTART: >-
-        {"conn_type": "polaris",
-         "host": "http://polaris:8181",
-         "login": "${ROOT_CLIENT_ID:-root}",
-         "password": "${ROOT_CLIENT_SECRET:-s3cr3t}",
-         "extra": {"realm": "${POLARIS_REALM:-POLARIS}",
-                   "default_catalog": "${CATALOG_NAME:-quickstart_catalog}"}}
+      # Enables the Test button under Admin -> Connections (off by default in Airflow 3).
+      AIRFLOW__CORE__TEST_CONNECTION: "Enabled"
       POLARIS_QUICKSTART_CATALOG: ${CATALOG_NAME:-quickstart_catalog}
     volumes:
       - ./dags:/opt/airflow/dags

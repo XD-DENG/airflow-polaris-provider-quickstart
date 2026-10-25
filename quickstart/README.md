@@ -39,10 +39,12 @@ external system; tasks refer to it by its ID. This one holds the quickstart's `r
 at `http://polaris:8181` on the compose network. Every Polaris task in the demo DAGs names it
 explicitly with `polaris_conn_id=POLARIS_CONN_ID`.
 
-It is defined in `docker-compose.airflow.yml` as the environment variable
-`AIRFLOW_CONN_POLARIS_QUICKSTART`: Airflow reads any `AIRFLOW_CONN_<ID>` variable as the connection
-`<id>`. Connections defined this way are not stored in Airflow's database, so they are not listed
-under **Admin → Connections** in the UI.
+It is stored in Airflow's database and listed under **Admin → Connections** in the UI, where you
+can view, edit and test it (**Test** should report "Authenticated and read the config of catalog
+'quickstart_catalog'."). The Airflow container creates it on startup with
+`airflow connections add` (see `command` in `docker-compose.airflow.yml`), only if it does not
+exist yet, so UI edits survive a restart. Airflow's database lives inside the container:
+recreating the container resets it, and the connection is created again.
 
 The variables upstream's file uses (`ROOT_CLIENT_ID`, `ROOT_CLIENT_SECRET`, `POLARIS_REALM`,
 `CATALOG_NAME`) also flow into the Airflow connection, so overriding them keeps both in sync.
