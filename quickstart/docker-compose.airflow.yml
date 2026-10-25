@@ -40,9 +40,11 @@ services:
     # Before starting Airflow, create the Airflow Connection `polaris_quickstart` that the demo
     # DAGs use, in Airflow's database, so it is listed under Admin -> Connections. It holds the
     # quickstart's root principal, realm and catalog (same variables and defaults as
-    # docker-compose.yml); Polaris is reached on the compose network, not localhost. It is only
-    # created if missing, so edits made in the UI survive a restart. The database lives in the
-    # container, so recreating the container (e.g. after changing these variables) starts fresh.
+    # docker-compose.yml). `${VAR:-default}` is Docker Compose syntax: the value of the environment
+    # variable VAR if it is set, otherwise `default`. Polaris is reached on the compose network,
+    # not localhost. The connection is only created if missing, so edits made in the UI survive a
+    # restart. The database lives in the container, so recreating the container (e.g. after
+    # changing these variables) starts fresh.
     command:
       - bash
       - -c
