@@ -20,8 +20,8 @@ Declare a table-maintenance policy in Polaris and fan out one task per (table, p
 Polaris stores and resolves maintenance policies but does not run them. This Dag shows the
 Airflow side: ``PolarisGetApplicablePoliciesOperator(per_table=True)`` resolves the policies in
 effect on every table of a namespace (inheritance applied by Polaris), and dynamic task mapping
-runs one maintenance task per item. Here the mapped task only logs what it would do; a real
-deployment would run the matching Iceberg procedure on Spark or Trino.
+runs one maintenance task per item. Here the mapped task turns each item into the Iceberg
+procedure call with ``to_spark_sql``; a real deployment would run it on Spark.
 
 The Dag creates its own catalog, namespace and table and removes them afterwards. It uses the ``polaris_default`` connection, whose principal
 must be allowed to create catalogs.
@@ -52,6 +52,7 @@ from airflow.providers.apache.polaris.operators.table import (
     PolarisCreateTableOperator,
     PolarisDropTableOperator,
 )
+from airflow.providers.apache.polaris.utils.maintenance import to_spark_sql
 from airflow.providers.common.compat.sdk import DAG, TriggerRule, task
 
 ENV_ID = os.environ.get("SYSTEM_TESTS_ENV_ID", "default")
@@ -126,10 +127,8 @@ with DAG(
 
     @task
     def run_maintenance(item: dict[str, Any]) -> str:
-        table = ".".join([*item["namespace"], item["table"]])
-        config = item["policy"]["content"].get("config", {})
-        # A real task would run e.g. CALL <catalog>.system.expire_snapshots(...) on Spark.
-        return f"would expire snapshots on {item['catalog']}.{table} with {config}"
+        # A real Dag would run this on Spark, e.g. with SparkSqlOperator.
+        return to_spark_sql(item)
 
     maintenance = run_maintenance.expand(item=resolve_policies.output)
     # [END howto_operator_polaris_get_applicable_policies]
@@ -139,6 +138,12 @@ with DAG(
         resolved = [(item["table"], item["policy"]["name"], item["policy"]["inherited"]) for item in items]
         if resolved != [(TABLE, POLICY, True)]:
             raise ValueError(f"Expected the namespace policy to apply to {TABLE!r}, got {resolved}")
+
+    @task
+    def check_sql(statements: list[str]) -> None:
+        expected = f"CALL {CATALOG}.system.expire_snapshots(table => '{NAMESPACE}.{TABLE}', older_than => "
+        if len(statements) != 1 or not statements[0].startswith(expected):
+            raise ValueError(f"Unexpected maintenance SQL: {statements}")
 
     # [START howto_operator_polaris_detach_and_drop_policy]
     detach_policy = PolarisDetachPolicyOperator(
@@ -174,7 +179,7 @@ with DAG(
     )
 
     create_catalog >> create_namespace >> create_table >> create_policy >> attach_policy >> resolve_policies
-    [maintenance, check_resolved(resolve_policies.output)] >> detach_policy
+    [check_sql(maintenance), check_resolved(resolve_policies.output)] >> detach_policy
     detach_policy >> drop_policy >> drop_table >> drop_namespace >> delete_catalog
 
     from tests_common.test_utils.watcher import watcher

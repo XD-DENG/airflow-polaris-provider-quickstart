@@ -424,6 +424,58 @@ per (table, policy), ready for dynamic task mapping:
     :start-after: [START howto_operator_polaris_get_applicable_policies]
     :end-before: [END howto_operator_polaris_get_applicable_policies]
 
+.. _howto/polaris:maintenance:
+
+Running maintenance on Spark
+""""""""""""""""""""""""""""
+
+:func:`~airflow.providers.apache.polaris.utils.maintenance.to_spark_sql` turns one item of
+``PolarisGetApplicablePoliciesOperator(per_table=True)`` into the Iceberg Spark procedure call
+that applies the policy. It makes no network calls; a Spark task runs the result:
+
+.. code-block:: python
+
+    from airflow.providers.apache.polaris.utils.maintenance import to_spark_sql
+    from airflow.providers.apache.spark.operators.spark_sql import SparkSqlOperator
+
+    SparkSqlOperator.partial(task_id="run_maintenance", conn_id="spark_default").expand(
+        sql=resolve_policies.output.map(to_spark_sql)
+    )
+
+Polaris's policy schemas define only ``enable``, and for orphan-file removal
+``max_orphan_file_age_in_days`` and ``locations``; everything else is a free-form ``config``.
+``to_spark_sql`` reads these settings:
+
+==============================  =======================  =====================================================
+Policy type                     Procedure                Settings
+==============================  =======================  =====================================================
+``system.snapshot-expiry``      ``expire_snapshots``     ``max_snapshot_age_days`` -> ``older_than``,
+                                                         ``min_snapshot_to_keep`` -> ``retain_last``;
+                                                         ``max_concurrent_deletes``, ``stream_results``,
+                                                         ``clean_expired_metadata``
+``system.data-compaction``      ``rewrite_data_files``   ``compaction_strategy`` (``bin-pack`` or ``sort``) ->
+                                                         ``strategy``; ``target_file_size_bytes`` and every
+                                                         hyphenated key (an Iceberg rewrite option such as
+                                                         ``min-input-files``) -> ``options``; ``sort_order``,
+                                                         ``where``
+``system.metadata-compaction``  ``rewrite_manifests``    ``spec_id``, ``use_caching``
+``system.orphan-file-removal``  ``remove_orphan_files``  ``max_orphan_file_age_in_days`` (at least 1) ->
+                                                         ``older_than``; one statement per entry of
+                                                         ``locations``, each inside the table's location;
+                                                         ``max_concurrent_deletes``, ``prefix_mismatch_mode``,
+                                                         ``prefix_listing``
+==============================  =======================  =====================================================
+
+Ages are counted back from the moment the SQL is built and written as UTC timestamps. Keys
+not in the table are dropped with a warning; with ``strict=True`` they raise instead.
+``dry_run=True`` only lists orphan files and raises for the other types, which have no dry run.
+A disabled policy, an unknown policy type or schema version, and invalid values raise
+:class:`~airflow.providers.apache.polaris.exceptions.PolarisInvalidArgumentError`.
+``spark_catalog`` names the Polaris catalog in Spark when it differs from the Polaris name.
+
+The generated statements were run against Iceberg 1.10 on Spark 3.5. Iceberg's procedure
+arguments change between versions, so check the ones you use against your Iceberg release.
+
 Reference
 ---------
 

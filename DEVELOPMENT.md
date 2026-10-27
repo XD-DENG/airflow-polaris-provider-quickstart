@@ -32,7 +32,7 @@ the quickstart also need Docker with Compose v2.
 ```bash
 uv venv --python 3.11 .venv
 uv pip install --python .venv/bin/python --no-sources --override dev/overrides.txt \
-    -e ".[iceberg]" pytest ruff mypy coverage types-requests types-PyYAML
+    -e ".[iceberg]" pytest time-machine ruff mypy coverage types-requests types-PyYAML
 ```
 
 - `--no-sources` skips the `tool.uv.sources` workspace entries, which only resolve inside the
@@ -116,6 +116,15 @@ every create/assign/grant operator has a matching delete/revoke one for teardown
   `credential` flow, not its newer `auth: oauth2` block, which requests tokens without the
   catalog session's headers: the realm header would not reach Polaris's token endpoint.
 
+### Maintenance SQL
+
+Polaris's policy schemas leave the settings of each maintenance type to a free-form `config`.
+`utils/maintenance.py` maps the keys from Polaris's schema examples to Iceberg Spark procedure
+arguments, passes a few same-named arguments through, and treats hyphenated compaction keys as
+Iceberg rewrite options; anything else is dropped (or raises with `strict=True`). Iceberg's
+`CALL` accepts only literals, so ages become UTC timestamps when the SQL is built. All generated
+statements were run on Spark 3.5 with Iceberg 1.10 against the quickstart's Polaris.
+
 ### Upstream workarounds
 
 Each is covered by unit and integration tests. Remove the workaround once the fix is released.
@@ -143,8 +152,7 @@ concrete update models, and namespace updates and removals go in two requests.
 
 ### Later
 
-- Maintenance helpers that turn applicable policies into Spark or Trino procedure calls, and an
-  access-as-code operator.
+- A Trino counterpart to `to_spark_sql`, and an access-as-code operator.
 
 ## Standalone-only files
 
