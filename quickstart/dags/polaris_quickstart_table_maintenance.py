@@ -23,15 +23,15 @@ Polaris stores and resolves table-maintenance policies but does not run them. Th
 2. declares snapshot expiry in Polaris: ``keep-7-days`` on the namespace, overridden by
    ``keep-30-days`` on ``sales.orders``;
 3. asks Polaris which policy is in effect on every table (inheritance resolved by Polaris);
-4. fans out one mapped task per (table, policy) that prints the Iceberg procedure a Spark job
-   would run. Running it for real needs Spark, which the quickstart does not include.
+4. fans out one mapped task per (table, policy) that turns the policy into the Iceberg procedure
+   call with the provider's ``to_spark_sql`` helper and prints it. Running it for real needs
+   Spark (for example ``SparkSqlOperator``), which the quickstart does not include.
 
 Change a policy in Polaris and re-run: the plan follows without touching the Dag.
 """
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from airflow.providers.apache.polaris.operators.namespace import PolarisCreateNamespaceOperator
@@ -41,6 +41,7 @@ from airflow.providers.apache.polaris.operators.policy import (
     PolarisGetApplicablePoliciesOperator,
 )
 from airflow.providers.apache.polaris.operators.table import PolarisCreateTableOperator
+from airflow.providers.apache.polaris.utils.maintenance import to_spark_sql
 from airflow.sdk import dag, task
 
 # Every Polaris task authenticates through this Airflow Connection, which holds Polaris's URL,
@@ -123,15 +124,9 @@ def polaris_quickstart_table_maintenance():
 
     @task
     def plan_maintenance(item: dict[str, Any]) -> str:
-        policy, config = item["policy"], item["policy"]["content"].get("config", {})
-        cutoff = datetime.now(UTC) - timedelta(days=config.get("max_snapshot_age_days", 5))
-        args = [f"table => '{'.'.join([*item['namespace'], item['table']])}'"]
-        args.append(f"older_than => TIMESTAMP '{cutoff:%Y-%m-%d %H:%M:%S}'")
-        if "min_snapshot_to_keep" in config:
-            args.append(f"retain_last => {config['min_snapshot_to_keep']}")
-        sql = f"CALL {item['catalog']}.system.expire_snapshots({', '.join(args)})"
-        source = "inherited" if policy["inherited"] else "attached to the table"
-        print(f"{item['table']}: policy {policy['name']!r} ({source}) -> {sql}")
+        sql = to_spark_sql(item)
+        source = "inherited" if item["policy"]["inherited"] else "attached to the table"
+        print(f"{item['table']}: policy {item['policy']['name']!r} ({source}) -> {sql}")
         return sql
 
     create_namespace >> tables

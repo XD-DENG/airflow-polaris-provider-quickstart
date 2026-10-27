@@ -114,7 +114,8 @@ provider never returns client secrets.)
 2. Declares snapshot expiry in Polaris: `keep-7-days` on the namespace, overridden by
    `keep-30-days` on `sales.orders`.
 3. Asks Polaris which policy applies to each table, then runs one mapped task per table that logs
-   the Iceberg procedure a Spark job would run, for example:
+   the Iceberg procedure a Spark job would run, built with the provider's `to_spark_sql` helper,
+   for example:
 
    ```
    customers: policy 'keep-7-days' (inherited) -> CALL quickstart_catalog.system.expire_snapshots(table => 'sales.customers', older_than => TIMESTAMP '...', retain_last => 10)
