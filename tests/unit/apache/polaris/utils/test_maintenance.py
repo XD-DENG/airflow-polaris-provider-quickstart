@@ -106,6 +106,12 @@ class TestDataCompaction:
             "'target-file-size-bytes', '134217728'), where => 'day >= \\'2026-10-01\\'')"
         )
 
+    def test_iceberg_spelling_of_the_file_size_wins(self):
+        config = {"target_file_size_bytes": 1, "target-file-size-bytes": 2}
+        assert "options => map('target-file-size-bytes', '2')" in to_spark_sql(
+            _item("system.data-compaction", {"enable": True, "config": config})
+        )
+
     def test_sort_strategy_with_sort_order(self):
         config = {"compaction_strategy": "sort", "sort_order": "zorder(a, b)"}
         assert to_spark_sql(_item("system.data-compaction", {"enable": True, "config": config})) == (

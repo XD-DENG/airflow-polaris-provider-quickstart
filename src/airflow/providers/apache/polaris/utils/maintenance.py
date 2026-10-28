@@ -114,8 +114,8 @@ def to_spark_sql(
             if strategy not in _STRATEGIES:
                 raise PolarisInvalidArgumentError(f"Unknown compaction_strategy {strategy!r}.")
             args["strategy"] = _STRATEGIES[strategy]
-        if "target_file_size_bytes" in config:  # Polaris's spelling of an Iceberg rewrite option
-            config["target-file-size-bytes"] = config.pop("target_file_size_bytes")
+        if "target_file_size_bytes" in config:  # Polaris's spelling; Iceberg's own key wins
+            config.setdefault("target-file-size-bytes", config.pop("target_file_size_bytes"))
         if options := {key: _option(config.pop(key)) for key in sorted(config) if "-" in key}:
             args["options"] = options
     elif procedure == "remove_orphan_files":
