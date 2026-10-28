@@ -173,7 +173,7 @@ def _days_ago(name: str, days: Any, minimum: int) -> datetime:
         raise PolarisInvalidArgumentError(
             f"{name} must be a number of days, at least {minimum}; got {days!r}."
         )
-    return (datetime.now(UTC) - timedelta(days=days)).replace(microsecond=0)
+    return datetime.now(UTC) - timedelta(days=days)
 
 
 def _count(name: str, value: Any) -> int:

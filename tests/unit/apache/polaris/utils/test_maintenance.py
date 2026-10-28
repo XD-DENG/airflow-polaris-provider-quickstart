@@ -70,6 +70,13 @@ class TestSnapshotExpiry:
             "clean_expired_metadata => true, max_concurrent_deletes => 4)"
         )
 
+    def test_keeps_sub_second_precision(self):
+        with time_machine.travel("2026-10-27 12:00:00.250000+00:00", tick=False):
+            sql = to_spark_sql(
+                _item("system.snapshot-expiry", {"enable": True, "config": {"max_snapshot_age_days": 1}})
+            )
+        assert "older_than => TIMESTAMP '2026-10-26 12:00:00.250000+00:00'" in sql
+
     def test_without_config_uses_the_table_properties(self):
         # Iceberg then applies the table's history.expire.* properties.
         assert to_spark_sql(_item("system.snapshot-expiry", {"enable": True})) == (
