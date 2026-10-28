@@ -32,7 +32,8 @@ the quickstart also need Docker with Compose v2.
 ```bash
 uv venv --python 3.11 .venv
 uv pip install --python .venv/bin/python --no-sources --override dev/overrides.txt \
-    -e ".[iceberg]" pytest time-machine ruff mypy coverage types-requests types-PyYAML
+    -e ".[iceberg]" pytest time-machine ruff mypy coverage types-requests types-PyYAML \
+    apache-airflow-providers-apache-spark  # only for the Spark add-on's Dag import check
 ```
 
 - `--no-sources` skips the `tool.uv.sources` workspace entries, which only resolve inside the
@@ -84,7 +85,8 @@ quickstart's, so stop one before starting the other.
 ## Quickstart
 
 `quickstart/` runs the upstream Polaris quickstart plus Airflow 3.3.2 with this provider and six
-demo Dags; see `quickstart/README.md`.
+demo Dags, and an optional Spark add-on that runs the table maintenance for real; see
+`quickstart/README.md`.
 
 ## Design notes
 

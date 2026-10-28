@@ -20,9 +20,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from airflow.models import DagBag
 
 DAGS = Path(__file__).parents[1] / "dags"
+SPARK_DAGS = Path(__file__).parents[1] / "spark" / "dags"
 
 
 def test_quickstart_dags_import():
@@ -36,3 +39,12 @@ def test_quickstart_dags_import():
         "polaris_quickstart_user_can",
         "polaris_quickstart_user_cannot",
     ]
+
+
+def test_spark_add_on_dag_imports():
+    pytest.importorskip(
+        "airflow.providers.apache.spark", reason="the Spark add-on needs Airflow's Spark provider"
+    )
+    dagbag = DagBag(dag_folder=SPARK_DAGS)
+    assert dagbag.import_errors == {}
+    assert dagbag.dag_ids == ["polaris_quickstart_spark_maintenance"]

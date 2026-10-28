@@ -23,12 +23,22 @@
 # secret and only prints it to its log; Polaris itself never returns a secret again. So this
 # script starts the Polaris services first, reads the credentials from that log, and passes them
 # to the Airflow service, which stores them in the `polaris_quickstart_user` connection.
+#
+# `./start.sh --with-spark` also starts the optional Spark add-on (docker-compose.spark.yml).
 set -euo pipefail
 
 cd "$(dirname "$0")"
 
+files=(-f docker-compose.yml -f docker-compose.airflow.yml)
+if [[ "${1:-}" == "--with-spark" ]]; then
+  files+=(-f docker-compose.spark.yml)
+elif [[ $# -gt 0 ]]; then
+  echo "Usage: $0 [--with-spark]" >&2
+  exit 2
+fi
+
 compose() {
-  docker compose -p polaris-quickstart -f docker-compose.yml -f docker-compose.airflow.yml "$@"
+  docker compose -p polaris-quickstart "${files[@]}" "$@"
 }
 
 echo "Starting Polaris and running its setup..."
@@ -57,3 +67,6 @@ echo
 echo "Airflow:        http://localhost:8080"
 echo "Polaris APIs:   http://localhost:8181"
 echo "RustFS console: http://localhost:9001"
+if [[ "${1:-}" == "--with-spark" ]]; then
+  echo "Spark UI:       http://localhost:4040"
+fi

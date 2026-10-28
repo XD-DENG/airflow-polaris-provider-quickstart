@@ -31,6 +31,7 @@ principal) and `polaris_quickstart_user` (the quickstart's `quickstart_user` pri
 | `start.sh` | Starts everything: Polaris first, then reads `quickstart_user`'s credentials from the setup log and starts Airflow with them. |
 | `Dockerfile` | `apache/airflow:3.3.2` + this provider (built from the repository) + `apache-polaris` 1.8.0 + `pyiceberg` (for `get_iceberg_catalog()`; the demo Dags don't need it), installed against Airflow's 3.3.2 constraints. |
 | `dags/` | Demo Dags, mounted into Airflow. |
+| `docker-compose.spark.yml`, `spark/dags/` | The optional [Spark add-on](#optional-spark-add-on): a Spark Connect server and a Dag that runs the table maintenance on it. |
 | `tests/` | Checks that the demo Dags import (run with the provider's unit tests). |
 
 ## Run
@@ -62,7 +63,8 @@ A plain `docker compose ... up` also works, but without the `polaris_quickstart_
 | Polaris APIs | http://localhost:8181/api/catalog/v1, http://localhost:8181/api/management/v1 |
 | RustFS console | http://localhost:9001 (`polaris_root` / `polaris_pass`) |
 
-Stop: `docker compose -p polaris-quickstart -f docker-compose.yml -f docker-compose.airflow.yml stop`.
+Stop: `docker compose -p polaris-quickstart -f docker-compose.yml -f docker-compose.airflow.yml stop`
+(add `-f docker-compose.spark.yml` if you started the Spark add-on).
 Polaris keeps its data in memory and Airflow's database lives in its container, so after the next
 `./start.sh` you get a fresh catalog, a new `quickstart_user` secret and an empty Airflow history;
 only the files in RustFS survive. Remove everything: same command with `down -v` (add
@@ -122,8 +124,8 @@ provider never returns client secrets.)
    orders: policy 'keep-30-days' (attached to the table) -> CALL quickstart_catalog.system.expire_snapshots(table => 'sales.orders', older_than => TIMESTAMP '...')
    ```
 
-   Change a policy in Polaris and re-run: the plan follows. Nothing is executed, because the
-   quickstart has no Spark.
+   Change a policy in Polaris and re-run: the plan follows. Nothing is executed here; the
+   [Spark add-on](#optional-spark-add-on) runs the same kind of SQL for real.
 
 **`polaris_quickstart_tables`**: manages namespaces and tables in `quickstart_catalog` with the
 provider's operators, as `root`:
@@ -168,6 +170,48 @@ documentation has a complete example. Polaris refuses a catalog whose locations 
 catalog's, and `quickstart_catalog` owns all of `s3://bucket123`, so use another bucket.
 Re-running with an existing name succeeds without changing that catalog.
 
+## Optional: Spark add-on
+
+The `polaris_quickstart_table_maintenance` Dag only prints the maintenance SQL. The Spark add-on
+runs it. Start the quickstart with:
+
+```bash
+./start.sh --with-spark
+```
+
+This adds `docker-compose.spark.yml` to the stack:
+
+- a `spark` service: a Spark Connect server (Spark 4.1.3 with Iceberg 1.11) whose catalog
+  `quickstart_catalog` points at Polaris and authenticates as `quickstart_user`. Spark's UI is at
+  http://localhost:4040;
+- Airflow's Spark provider in the Airflow image (the pure-Python Spark Connect client, no Java),
+  and a `spark_quickstart` connection (`spark_connect`, `rustfs:15002`);
+- the **`polaris_quickstart_spark_maintenance`** Dag, which creates table `spark_demo.events`,
+  writes three rows on Spark (three data files, three snapshots), declares data-compaction,
+  manifest-rewrite and snapshot-expiry policies on the namespace, resolves them, turns each into an
+  Iceberg procedure call with `to_spark_sql` and runs it on Spark. The first run logs:
+
+  ```
+  Before: 3 data files, 3 snapshots
+  ...
+  After: 1 data files, 1 snapshots
+  ```
+
+  Later runs start from 4 (the previous run's file plus three new ones) and end the same way.
+
+It needs about 2 GB more memory, and the first start downloads the Spark image (about 1 GB) and
+the Iceberg jars (cached in the `spark-ivy` volume). Without `--with-spark`, none of this is
+started or installed.
+
+Two details of the setup, both specific to this local stack:
+
+- Spark shares RustFS's network (`network_mode: service:rustfs`), because Polaris gives clients
+  the catalog's storage endpoint `http://localhost:9000`; other services reach Spark Connect at
+  `rustfs:15002`.
+- Spark uses RustFS's quickstart keys for storage instead of credentials vended by Polaris. RustFS
+  refuses the batch deletes Iceberg uses (`DeleteObjects`) under the table-scoped credentials
+  Polaris vends, so snapshot expiry would leave every file in place.
+
 ## Notes
 
 - **Polaris SDK 1.8.0:** the provider requires `apache-polaris>=1.9.0`, which is not released yet,
@@ -179,6 +223,7 @@ Re-running with an existing name succeeds without changing that catalog.
 - **Code changes** to the provider need a rebuild: re-run `./start.sh`, which rebuilds the image
   and passes `quickstart_user`'s credentials (a bare `up --build airflow` drops the
   `polaris_quickstart_user` connection). Dag changes are picked up live from `dags/`.
-- **Writing table data** from Airflow is not set up: the catalog's storage endpoint for clients is
-  `http://localhost:9000`, which inside the Airflow container is not RustFS. Creating tables works
-  because Polaris writes table metadata itself.
+- **Writing table data** from Airflow directly (pyiceberg in a task) is not set up: the catalog's
+  storage endpoint for clients is `http://localhost:9000`, which inside the Airflow container is
+  not RustFS. Creating tables works because Polaris writes table metadata itself, and the
+  [Spark add-on](#optional-spark-add-on) writes data through Spark.
