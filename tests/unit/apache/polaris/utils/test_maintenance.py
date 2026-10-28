@@ -102,8 +102,8 @@ class TestDataCompaction:
         }
         assert to_spark_sql(_item("system.data-compaction", {"enable": True, "config": config})) == (
             f"{CALL}.rewrite_data_files(table => 'sales.orders', strategy => 'binpack', "
-            "where => 'day >= \\'2026-10-01\\'', options => map('target-file-size-bytes', '134217728', "
-            "'max-concurrent-file-group-rewrites', '5', 'rewrite-all', 'false'))"
+            "options => map('max-concurrent-file-group-rewrites', '5', 'rewrite-all', 'false', "
+            "'target-file-size-bytes', '134217728'), where => 'day >= \\'2026-10-01\\'')"
         )
 
     def test_sort_strategy_with_sort_order(self):
@@ -162,6 +162,7 @@ class TestOrphanFileRemoval:
         [
             ("s3://lake/sales", LOCATION),  # the namespace: other tables' files too
             ("s3://lake/sales/orders_archive", LOCATION),  # a sibling sharing the prefix
+            (f"{LOCATION}/../customers", LOCATION),  # inside by prefix, outside once normalized
             (f"{LOCATION}/data", None),  # nothing to check against
         ],
     )

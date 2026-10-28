@@ -49,6 +49,7 @@ PASS_THROUGH = {
     "remove_orphan_files": {"max_concurrent_deletes", "prefix_mismatch_mode", "prefix_listing"},
 }
 
+_SCHEMA_VERSION = "2025-02-03"
 _STRATEGIES = {"bin-pack": "binpack", "binpack": "binpack", "sort": "sort"}
 _PLAIN_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
@@ -82,7 +83,8 @@ def to_spark_sql(
     :param dry_run: Only list orphan files (``dry_run => true``). Raises for other policy types,
         which have no dry run.
     :return: The statement; for an orphan-file policy with several ``locations``, one statement
-        per location, separated by ``;``.
+        per location, separated by ``;`` (``spark-sql`` and ``SparkSqlOperator`` run them all;
+        PySpark's ``spark.sql()`` takes one at a time).
     :raises PolarisInvalidArgumentError: For a policy that is disabled, of an unsupported type or
         schema version, or that holds invalid values.
     """
@@ -93,14 +95,14 @@ def to_spark_sql(
     content = policy.get("content") or {}
     if content.get("enable") is False:
         raise PolarisInvalidArgumentError(f"Policy {policy['name']!r} is disabled.")
-    if content.get("version", "2025-02-03") != "2025-02-03":
+    if content.get("version", _SCHEMA_VERSION) != _SCHEMA_VERSION:
         raise PolarisInvalidArgumentError(f"Unsupported policy schema version {content['version']!r}.")
     if dry_run and procedure != "remove_orphan_files":
         raise PolarisInvalidArgumentError(f"{procedure} has no dry run; dry_run is for orphan-file removal.")
 
     config = dict(content.get("config") or {})
     args: dict[str, Any] = {"table": ".".join(map(_identifier, [*item["namespace"], item["table"]]))}
-    options: dict[str, Any] = {}
+    locations: list[str | None] = [None]  # one statement, at the table's own location
     if procedure == "expire_snapshots":
         if "max_snapshot_age_days" in config:
             args["older_than"] = _days_ago("max_snapshot_age_days", config.pop("max_snapshot_age_days"), 0)
@@ -112,9 +114,10 @@ def to_spark_sql(
             if strategy not in _STRATEGIES:
                 raise PolarisInvalidArgumentError(f"Unknown compaction_strategy {strategy!r}.")
             args["strategy"] = _STRATEGIES[strategy]
-        if "target_file_size_bytes" in config:
-            options["target-file-size-bytes"] = config.pop("target_file_size_bytes")
-        options.update({key: config.pop(key) for key in [key for key in config if "-" in key]})
+        if "target_file_size_bytes" in config:  # Polaris's spelling of an Iceberg rewrite option
+            config["target-file-size-bytes"] = config.pop("target_file_size_bytes")
+        if options := {key: _option(config.pop(key)) for key in sorted(config) if "-" in key}:
+            args["options"] = options
     elif procedure == "remove_orphan_files":
         if "max_orphan_file_age_in_days" in content:
             args["older_than"] = _days_ago(
@@ -122,6 +125,10 @@ def to_spark_sql(
             )
         if dry_run:
             args["dry_run"] = True
+        if content.get("locations"):
+            locations = [
+                _inside_table(location, item.get("table_location")) for location in content["locations"]
+            ]
 
     for key in sorted(config):
         if key in PASS_THROUGH[procedure]:
@@ -137,32 +144,28 @@ def to_spark_sql(
                 key,
                 procedure,
             )
-    if options:
-        args["options"] = {key: _option(value) for key, value in options.items()}
 
-    call = f"CALL {_identifier(spark_catalog or item['catalog'])}.system.{procedure}"
-    statements = [
-        f"{call}({', '.join(f'{name} => {_literal(value)}' for name, value in arguments.items())})"
-        for arguments in _per_location(args, content, item, procedure)
-    ]
-    return ";\n".join(statements)
+    catalog = spark_catalog or item["catalog"]
+    return ";\n".join(
+        _call(catalog, procedure, args if location is None else {**args, "location": location})
+        for location in locations
+    )
 
 
-def _per_location(
-    args: dict[str, Any], content: dict[str, Any], item: dict[str, Any], procedure: str
-) -> list[dict[str, Any]]:
-    """Return the arguments of each statement: one per orphan-file ``location``, if any are set."""
-    locations = content.get("locations") if procedure == "remove_orphan_files" else None
-    if not locations:
-        return [args]
-    table_location = (item.get("table_location") or "").rstrip("/")
-    for location in locations:
-        if not table_location or not f"{location.rstrip('/')}/".startswith(f"{table_location}/"):
-            raise PolarisInvalidArgumentError(
-                f"Orphan-file location {location!r} is not inside the table location {table_location!r}; "
-                "removing orphan files there could delete other tables' files."
-            )
-    return [{**args, "location": location} for location in locations]
+def _call(catalog: str, procedure: str, args: dict[str, Any]) -> str:
+    arguments = ", ".join(f"{name} => {_literal(value)}" for name, value in args.items())
+    return f"CALL {_identifier(catalog)}.system.{procedure}({arguments})"
+
+
+def _inside_table(location: str, table_location: str | None) -> str:
+    """Return ``location`` if it lies inside the table's location; orphan removal must not reach wider."""
+    table = (table_location or "").rstrip("/")
+    if not table or ".." in location.split("/") or not f"{location.rstrip('/')}/".startswith(f"{table}/"):
+        raise PolarisInvalidArgumentError(
+            f"Orphan-file location {location!r} is not inside the table location {table_location!r}; "
+            "removing orphan files there could delete other tables' files."
+        )
+    return location
 
 
 def _days_ago(name: str, days: Any, minimum: int) -> datetime:
