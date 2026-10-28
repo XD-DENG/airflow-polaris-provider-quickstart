@@ -442,6 +442,35 @@ that applies the policy. It makes no network calls; a Spark task runs the result
         sql=resolve_policies.output.map(to_spark_sql)
     )
 
+The result is a ``CALL`` of one of Iceberg's
+`Spark procedures <https://iceberg.apache.org/docs/latest/spark-procedures/>`__, for example:
+
+.. code-block:: sql
+
+    CALL analytics.system.expire_snapshots(table => 'sales.orders',
+        older_than => TIMESTAMP '2026-10-20 12:00:00+00:00', retain_last => 10)
+
+These are not queries: Iceberg adds ``CALL`` to Spark SQL for table maintenance, with named
+arguments (``name => value``). The SQL is built when ``to_spark_sql`` runs, so with ``.map``
+the age cutoff is taken when the Spark task starts, and a retry recomputes it.
+
+The Spark session that runs the SQL needs:
+
+* the Iceberg Spark runtime (and ``iceberg-aws-bundle`` or the matching bundle for your
+  storage) and Iceberg's SQL extensions,
+  ``spark.sql.extensions=org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions``;
+  without them Spark does not know ``CALL``;
+* a Spark catalog pointing at the Polaris catalog through Iceberg's REST catalog. Its name is
+  the one in the SQL: the Polaris catalog name, or ``spark_catalog=`` when Spark names it
+  differently.
+  :meth:`~airflow.providers.apache.polaris.hooks.polaris.PolarisHook.get_iceberg_rest_properties`
+  returns its settings for a Polaris connection;
+* access to the table's files (credentials vended by Polaris, or the storage's own), and a
+  principal allowed to change the table, for example with ``TABLE_WRITE_DATA``;
+* for orphan-file removal on object storage, either Hadoop support for the storage scheme
+  (``hadoop-aws`` for ``s3://``), or ``"prefix_listing": true`` in the policy's ``config`` so
+  Iceberg lists files itself.
+
 Polaris's policy schemas define only ``enable``, and for orphan-file removal
 ``max_orphan_file_age_in_days`` and ``locations``; everything else is a free-form ``config``.
 ``to_spark_sql`` reads these settings:

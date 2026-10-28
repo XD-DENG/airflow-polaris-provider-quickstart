@@ -39,7 +39,10 @@ the Iceberg REST protocol, which the Iceberg provider does not reach:
 * idempotent operators for catalogs, namespaces, tables, principals, roles, grants and policies
   (:doc:`operators/polaris`),
   including :class:`~airflow.providers.apache.polaris.operators.policy.PolarisGetApplicablePoliciesOperator`,
-  which turns Polaris's table-maintenance policies into one mapped task per table.
+  which turns Polaris's table-maintenance policies into one mapped task per table;
+* :func:`~airflow.providers.apache.polaris.utils.maintenance.to_spark_sql`, which turns each
+  of those policies into the Iceberg procedure call a Spark task runs
+  (:ref:`howto/polaris:maintenance`).
 
 What it deliberately does not do: read or write table data (use pyiceberg, the Iceberg provider
 or an engine provider), or handle principal client secrets (operators never return, log or
@@ -101,8 +104,9 @@ apache-airflow-providers-apache-polaris package
 
 `Apache Polaris <https://polaris.apache.org/>`__ provider for Apache Airflow.
 Owns the ``polaris`` connection type, hooks for the Polaris Management API and catalog
-APIs, and idempotent operators for catalogs, namespaces, tables, principals, roles,
-grants and policies.
+APIs, idempotent operators for catalogs, namespaces, tables, principals, roles,
+grants and policies, and a helper that turns table-maintenance policies into Iceberg
+Spark procedure calls.
 
 
 Release: 0.1.0
