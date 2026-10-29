@@ -24,7 +24,7 @@ Everything runs as ``quickstart_user`` in ``quickstart_catalog``:
    snapshots;
 3. declares three maintenance policies on the namespace: data compaction (bin-pack), manifest
    rewrite, and snapshot expiry keeping only the latest snapshot;
-4. asks Polaris which policies apply to the table;
+4. asks Polaris which of these three types of policies apply to the table;
 5. turns each into an Iceberg procedure call with ``to_spark_sql`` and runs it on Spark, then logs
    the table's data files and snapshots before and after.
 
@@ -52,6 +52,8 @@ POLARIS_CONN_ID = "polaris_quickstart_user"
 SPARK_CONN_ID = "spark_quickstart"
 NAMESPACE = "spark_demo"
 TABLE = f"{NAMESPACE}.events"
+# Declared in the order they run: compaction first, so the expiry that follows also removes the
+# snapshots compaction replaced.
 POLICIES = {
     "compact": ("system.data-compaction", {"compaction_strategy": "bin-pack", "min-input-files": 2}),
     "rewrite-manifests": ("system.metadata-compaction", {}),
@@ -60,8 +62,9 @@ POLICIES = {
         {"max_snapshot_age_days": 0, "min_snapshot_to_keep": 1},
     ),
 }
-# Compact first, so the expiry that follows also removes the snapshots compaction replaced.
-ORDER = ["system.data-compaction", "system.metadata-compaction", "system.snapshot-expiry"]
+# The policy types this Dag resolves and runs, in that order. Policies of other types (for example
+# one attached to the whole catalog) are not even resolved.
+POLICY_TYPES = [policy_type for policy_type, _ in POLICIES.values()]
 
 
 @dag(schedule=None, tags=["polaris", "quickstart", "spark"])
@@ -109,7 +112,11 @@ def polaris_quickstart_spark_maintenance():
         policies.append(attach)
 
     resolve = PolarisGetApplicablePoliciesOperator(
-        task_id="resolve_policies", polaris_conn_id=POLARIS_CONN_ID, namespace=NAMESPACE, per_table=True
+        task_id="resolve_policies",
+        polaris_conn_id=POLARIS_CONN_ID,
+        namespace=NAMESPACE,
+        policy_types=POLICY_TYPES,
+        per_table=True,
     )
 
     @task.pyspark(conn_id=SPARK_CONN_ID)
@@ -122,7 +129,7 @@ def polaris_quickstart_spark_maintenance():
             return f"{row.files} data files, {row.snapshots} snapshots"
 
         print(f"Before: {table_state()}")
-        for item in sorted(items, key=lambda item: ORDER.index(item["policy"]["type"])):
+        for item in sorted(items, key=lambda item: POLICY_TYPES.index(item["policy"]["type"])):
             sql = to_spark_sql(item)
             print(f"{item['table']}: policy {item['policy']['name']!r} -> {sql}")
             print(f"  {spark.sql(sql).collect()}")
