@@ -515,6 +515,10 @@ class PolarisHook(BaseHook):
         """The validated connection; raises :class:`PolarisConnectionError` if it is misconfigured."""
         conn = self.get_connection(self.polaris_conn_id)
         config = PolarisConnectionConfig.from_connection(conn)
+        if config.token:
+            # A static token (auth_type=token) is the connection's Password, which Airflow masks
+            # in tasks; mask it here too, for hooks used elsewhere and for values derived from it.
+            mask_secret(config.token)
         if config.verify is False:
             self.log.warning(
                 "Connection %r disables TLS certificate verification (verify=false).", self.polaris_conn_id

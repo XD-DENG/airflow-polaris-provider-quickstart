@@ -261,6 +261,27 @@ class TestTokens:
         assert fake_polaris.requests == []
 
     @pytest.mark.parametrize(
+        "use",
+        [
+            lambda hook: hook.get_token(),
+            lambda hook: hook.get_iceberg_rest_properties(catalog="c"),
+            lambda hook: PolarisCatalogHook(hook.polaris_conn_id).get_iceberg_catalog_properties("c"),
+        ],
+        ids=["get_token", "engine_properties", "pyiceberg_properties"],
+    )
+    def test_static_token_is_masked(self, polaris_conn, use):
+        hook = PolarisHook(polaris_conn(login=None, password="static-tok", auth_type="token"))
+        with mock.patch(f"{HOOK_MODULE}.mask_secret", autospec=True) as mask:
+            use(hook)
+        mask.assert_any_call("static-tok")
+
+    def test_client_secret_connections_mask_only_fetched_tokens(self, fake_polaris, polaris_conn):
+        # The client secret is the connection's Password, which Airflow masks itself.
+        with mock.patch(f"{HOOK_MODULE}.mask_secret", autospec=True) as mask:
+            PolarisHook(polaris_conn()).get_token()
+        mask.assert_called_once_with("tok-1")
+
+    @pytest.mark.parametrize(
         ("response", "match"),
         [
             ((400, {"error": "invalid_scope", "error_description": "bad"}), "scope extra"),
