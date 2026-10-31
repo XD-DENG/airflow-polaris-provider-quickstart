@@ -32,17 +32,21 @@ services:
       QUICKSTART_USER_CLIENT_SECRET: ${QUICKSTART_USER_CLIENT_SECRET:-}
     # Spark authenticates to Polaris as quickstart_user, whose credentials start.sh passes in
     # (without start.sh they are empty and Spark cannot log in). Spark prints its whole command line
-    # when it starts, so the credential goes into a properties file instead, written from the
-    # environment, and spark.redaction.regex also hides it in Spark's UI. For storage it uses RustFS's
-    # quickstart keys, which upstream's file also gives Polaris, rather than credentials vended by
-    # Polaris: RustFS refuses the batch deletes Iceberg uses (DeleteObjects) under the
+    # when it starts, so the credential and the storage keys go into a properties file, readable
+    # only by root, and spark.redaction.regex also hides them in Spark's UI. For storage it uses
+    # RustFS's quickstart keys, which upstream's file also gives Polaris, rather than credentials
+    # vended by Polaris: RustFS refuses the batch deletes Iceberg uses (DeleteObjects) under the
     # table-scoped credentials Polaris vends, so snapshot expiry could not delete any file.
     command:
       - bash
       - -c
       - |
-        echo "spark.sql.catalog.${CATALOG_NAME:-quickstart_catalog}.credential=$$QUICKSTART_USER_CLIENT_ID:$$QUICKSTART_USER_CLIENT_SECRET" \
-          > /tmp/polaris-credential.conf
+        umask 077
+        cat > /tmp/polaris-credential.conf <<EOF
+        spark.sql.catalog.${CATALOG_NAME:-quickstart_catalog}.credential=$$QUICKSTART_USER_CLIENT_ID:$$QUICKSTART_USER_CLIENT_SECRET
+        spark.sql.catalog.${CATALOG_NAME:-quickstart_catalog}.s3.access-key-id=polaris_root
+        spark.sql.catalog.${CATALOG_NAME:-quickstart_catalog}.s3.secret-access-key=polaris_pass
+        EOF
         exec /opt/spark/sbin/start-connect-server.sh --properties-file /tmp/polaris-credential.conf "$$@"
       - start-connect-server  # $0 of the script above; the items below are its arguments
       - --packages
@@ -62,7 +66,7 @@ services:
       - --conf
       - spark.sql.catalog.${CATALOG_NAME:-quickstart_catalog}.warehouse=${CATALOG_NAME:-quickstart_catalog}
       - --conf
-      - spark.redaction.regex=(?i)secret|password|token|access[.]key|credential
+      - spark.redaction.regex=(?i)secret|password|token|access[.]?key|credential
       - --conf
       - spark.sql.catalog.${CATALOG_NAME:-quickstart_catalog}.scope=PRINCIPAL_ROLE:ALL
       # Name the auth type and Polaris's token endpoint explicitly: Iceberg would otherwise infer the
@@ -74,17 +78,14 @@ services:
       - spark.sql.catalog.${CATALOG_NAME:-quickstart_catalog}.oauth2-server-uri=http://polaris:8181/api/catalog/v1/oauth/tokens
       - --conf
       - spark.sql.catalog.${CATALOG_NAME:-quickstart_catalog}.header.Polaris-Realm=${POLARIS_REALM:-POLARIS}
-      - --conf
-      - spark.sql.catalog.${CATALOG_NAME:-quickstart_catalog}.s3.access-key-id=polaris_root
-      - --conf
-      - spark.sql.catalog.${CATALOG_NAME:-quickstart_catalog}.s3.secret-access-key=polaris_pass
     volumes:
       - spark-ivy:/home/spark/.ivy2
     depends_on:
       polaris-setup:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/localhost/15002'"]
+      # Only connects: bytes that are not HTTP/2 would make Spark Connect log a stack trace.
+      test: ["CMD-SHELL", "bash -c ': < /dev/tcp/localhost/15002'"]
       interval: 5s
       timeout: 5s
       retries: 60

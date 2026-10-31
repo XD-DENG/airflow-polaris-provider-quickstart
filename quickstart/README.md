@@ -37,7 +37,7 @@ principal) and `polaris_quickstart_user` (the quickstart's `quickstart_user` pri
 ## Run
 
 Needs Docker with Compose v2.20 or later, and free ports 8080, 8181, 8182, 5005 (Polaris's debug
-port, from upstream's file), 9000 and 9001. The first run builds the Airflow image and pulls the
+port, from upstream's file), 9000 and 9001 (and 4040 with the Spark add-on). The first run builds the Airflow image and pulls the
 Polaris, RustFS and helper images. Upstream's file uses `apache/polaris:latest`; the overlay
 pins it to 1.8.0, the version this provider is tested with.
 
@@ -208,10 +208,11 @@ Three details of the setup, all specific to this local stack:
 - Spark shares RustFS's network (`network_mode: service:rustfs`), because Polaris gives clients
   the catalog's storage endpoint `http://localhost:9000`; other services reach Spark Connect at
   `rustfs:15002`.
-- Spark prints its full command line when it starts, so `quickstart_user`'s credential is not
-  on it: the service gets it as environment variables and writes it to a Spark properties file,
-  and Spark's UI shows it redacted. Like any container environment, it is still visible to
-  `docker inspect`.
+- `quickstart_user`'s credential and the storage keys are kept off Spark's command line, which
+  Spark prints when it starts: the service gets the credential as environment variables and writes
+  both to a Spark properties file, and Spark's UI shows them redacted. The credential is still
+  visible to `docker inspect` and `docker compose config`, like any container environment, and in
+  the `polaris-setup` log, where upstream's setup prints it.
 - Spark uses RustFS's quickstart keys for storage instead of credentials vended by Polaris. RustFS
   refuses the batch deletes Iceberg uses (`DeleteObjects`) under the table-scoped credentials
   Polaris vends, so snapshot expiry would leave every file in place.
