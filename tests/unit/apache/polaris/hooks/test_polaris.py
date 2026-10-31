@@ -43,6 +43,7 @@ from airflow.providers.apache.polaris.exceptions import (
 )
 from airflow.providers.apache.polaris.hooks.polaris import (
     DEFAULT_SCOPE,
+    UPDATE_ATTEMPTS,
     PolarisCatalogHook,
     PolarisConnectionConfig,
     PolarisHook,
@@ -682,50 +683,76 @@ class TestManagementHook:
         with pytest.raises(PolarisConflictError):
             hook.create_catalog(self.CATALOG)
 
+    @pytest.mark.parametrize("error_type", ["CommitConflictException", None])
     def test_create_if_exists_skip_raises_conflicts_other_than_already_exists(
-        self, fake_polaris, polaris_conn
+        self, fake_polaris, polaris_conn, error_type
     ):
-        # A 409 that is not "already exists" is a concurrent change: not skipped, and retryable.
-        fake_polaris.route("POST", f"{MGMT}/catalogs", _error(409, "changed", "CommitConflictException"))
+        # Only "already exists" is skipped; a concurrent change (or an untyped 409) is raised.
+        fake_polaris.route("POST", f"{MGMT}/catalogs", _error(409, "changed", error_type))
         with pytest.raises(PolarisConflictError) as info:
             PolarisManagementHook(polaris_conn()).create_catalog(self.CATALOG, if_exists="skip")
         assert info.value.retryable is True
         assert not fake_polaris.calls("GET", f"{MGMT}/catalogs/c1")
 
-    def test_repeated_role_assignment_conflict_is_raised(self, fake_polaris, polaris_conn):
-        # Polaris accepts repeated assignments; a 409 here is a real conflict, not "already done".
-        fake_polaris.route(
-            "PUT", f"{MGMT}/principals/etl/principal-roles", _error(409, "changed", "CommitConflictException")
-        )
+    @pytest.mark.parametrize(
+        ("assign", "path"),
+        [
+            (lambda hook: hook.assign_principal_role("etl", "etl_role"), "/principals/etl/principal-roles"),
+            (
+                lambda hook: hook.assign_catalog_role("etl_role", "c1", "writer"),
+                "/principal-roles/etl_role/catalog-roles/c1",
+            ),
+        ],
+        ids=["principal_role", "catalog_role"],
+    )
+    def test_role_assignment_conflict_is_raised(self, fake_polaris, polaris_conn, assign, path):
+        # Polaris accepts repeated assignments, so a 409 here is a real conflict.
+        fake_polaris.route("PUT", f"{MGMT}{path}", _error(409, "changed", "CommitConflictException"))
         with pytest.raises(PolarisConflictError):
-            PolarisManagementHook(polaris_conn()).assign_principal_role("etl", "etl_role")
+            assign(PolarisManagementHook(polaris_conn()))
 
     def test_update_catalog_retries_from_the_latest_version(self, fake_polaris, polaris_conn):
-        versions = iter([7, 8])  # someone else updated the catalog between the read and the write
-        fake_polaris.route(
-            "GET", f"{MGMT}/catalogs/c1", lambda r: (200, {**self.CATALOG, "entityVersion": next(versions)})
-        )
+        # Between our read and our write another client set "c"; the retry must keep it.
+        base = {"default-base-location": "file:///tmp/c1"}
+        reads = iter([({**base, "a": "1"}, 7), ({**base, "a": "1", "c": "3"}, 8)])
+
+        def get(_request):
+            properties, version = next(reads)
+            return 200, {**self.CATALOG, "properties": properties, "entityVersion": version}
 
         def put(request):
             if request.json["currentEntityVersion"] == 7:
                 return _error(409, "The entity version doesn't match", "CommitConflictException")
             return 200, {**self.CATALOG, "entityVersion": 9}
 
+        fake_polaris.route("GET", f"{MGMT}/catalogs/c1", get)
         fake_polaris.route("PUT", f"{MGMT}/catalogs/c1", put)
         updated = PolarisManagementHook(polaris_conn()).update_catalog("c1", properties={"b": "2"})
         assert updated.entity_version == 9
-        assert [r.json["currentEntityVersion"] for r in fake_polaris.calls("PUT", f"{MGMT}/catalogs/c1")] == [
-            7,
-            8,
-        ]
+        puts = [r.json for r in fake_polaris.calls("PUT", f"{MGMT}/catalogs/c1")]
+        assert [put["currentEntityVersion"] for put in puts] == [7, 8]
+        assert puts[1]["properties"] == {**base, "a": "1", "c": "3", "b": "2"}
 
-    def test_update_catalog_gives_up_after_three_conflicts(self, fake_polaris, polaris_conn):
+    def test_update_catalog_gives_up_after_the_last_attempt(self, fake_polaris, polaris_conn):
         fake_polaris.route("GET", f"{MGMT}/catalogs/c1", (200, {**self.CATALOG, "entityVersion": 7}))
         fake_polaris.route("PUT", f"{MGMT}/catalogs/c1", _error(409, "changed", "CommitConflictException"))
         with pytest.raises(PolarisConflictError) as info:
             PolarisManagementHook(polaris_conn()).update_catalog("c1", properties={"b": "2"})
         assert info.value.retryable is True  # the task's retries can still help
-        assert len(fake_polaris.calls("PUT", f"{MGMT}/catalogs/c1")) == 3
+        assert len(fake_polaris.calls("PUT", f"{MGMT}/catalogs/c1")) == UPDATE_ATTEMPTS
+
+    @pytest.mark.parametrize("error_type", ["AlreadyExistsException", None])
+    def test_update_catalog_does_not_retry_other_conflicts(self, fake_polaris, polaris_conn, error_type):
+        fake_polaris.route("GET", f"{MGMT}/catalogs/c1", (200, {**self.CATALOG, "entityVersion": 7}))
+        fake_polaris.route("PUT", f"{MGMT}/catalogs/c1", _error(409, "conflict", error_type))
+        with pytest.raises(PolarisConflictError):
+            PolarisManagementHook(polaris_conn()).update_catalog("c1", properties={"b": "2"})
+        assert len(fake_polaris.calls("PUT", f"{MGMT}/catalogs/c1")) == 1
+
+    def test_update_catalog_validates_before_reading(self, fake_polaris, polaris_conn):
+        with pytest.raises(PolarisInvalidArgumentError, match="properties values must be strings"):
+            PolarisManagementHook(polaris_conn()).update_catalog("c1", properties={"b": 2})
+        assert not fake_polaris.calls("GET", f"{MGMT}/catalogs/c1")
 
     def test_update_catalog_merges_properties_with_current_version(self, fake_polaris, polaris_conn):
         current = {
@@ -1040,33 +1067,40 @@ class TestCatalogHook:
         assert json.loads(put["content"]) == {"enable": True}
 
     def test_update_policy_retries_from_the_latest_version(self, fake_polaris, polaris_conn):
-        loads = iter([4, 5])
-        fake_polaris.route(
-            "GET",
-            f"{self.POLICIES}/expiry",
-            lambda r: (200, {"policy": {**self.POLICY, "content": "{}", "version": next(loads)}}),
-        )
+        # Between our read and our write another client changed the description; the retry
+        # updates the content only and keeps that description.
+        loads = iter([(4, "old"), (5, "set by someone else")])
+
+        def get(_request):
+            version, description = next(loads)
+            policy = {**self.POLICY, "content": "{}", "version": version, "description": description}
+            return 200, {"policy": policy}
 
         def put(request):
             if request.json["current-policy-version"] == 4:
                 return _error(409, "version mismatch", "PolicyVersionMismatchException")
             return 200, {"policy": {**self.POLICY, "content": request.json["content"], "version": 6}}
 
+        fake_polaris.route("GET", f"{self.POLICIES}/expiry", get)
         fake_polaris.route("PUT", f"{self.POLICIES}/expiry", put)
         policy = PolarisCatalogHook(polaris_conn()).update_policy(
             "sales", "expiry", content={"enable": True}, catalog="c1"
         )
         assert policy.version == 6
-        assert [
-            r.json["current-policy-version"] for r in fake_polaris.calls("PUT", f"{self.POLICIES}/expiry")
-        ] == [4, 5]
+        puts = [r.json for r in fake_polaris.calls("PUT", f"{self.POLICIES}/expiry")]
+        assert [put["current-policy-version"] for put in puts] == [4, 5]
+        assert puts[1]["description"] == "set by someone else"
 
-    def test_create_policy_raises_conflicts_other_than_already_exists(self, fake_polaris, polaris_conn):
+    @pytest.mark.parametrize("if_exists", ["skip", "update"])
+    def test_create_policy_raises_conflicts_other_than_already_exists(
+        self, fake_polaris, polaris_conn, if_exists
+    ):
         fake_polaris.route("POST", self.POLICIES, _error(409, "changed", "CommitConflictException"))
-        with pytest.raises(PolarisConflictError):
+        with pytest.raises(PolarisConflictError) as info:
             PolarisCatalogHook(polaris_conn()).create_policy(
-                "sales", "expiry", "system.snapshot-expiry", catalog="c1", if_exists="update"
+                "sales", "expiry", "system.snapshot-expiry", catalog="c1", if_exists=if_exists
             )
+        assert info.value.retryable is True
         assert not fake_polaris.calls("GET", f"{self.POLICIES}/expiry")
 
     def test_create_policy_if_exists_update_is_noop_when_unchanged(self, fake_polaris, polaris_conn):
@@ -1458,6 +1492,22 @@ class TestTables:
         body = fake_polaris.calls("POST", self.TABLES)[0].json
         assert body["write-order"]["order-id"] == expected
         assert body["partition-spec"]["spec-id"] == 3
+
+    def test_create_table_if_exists_reports_a_view_of_the_same_name(self, fake_polaris, polaris_conn):
+        # Polaris says "already exists" for a view too; there is no table to return then.
+        fake_polaris.route(
+            "POST",
+            self.TABLES,
+            _error(409, "View with same name already exists: sales.orders", "AlreadyExistsException"),
+        )
+        fake_polaris.route(
+            "GET", f"{self.TABLES}/orders", _error(404, "Table does not exist", "NoSuchTableException")
+        )
+        with pytest.raises(PolarisConflictError, match="View with same name already exists") as info:
+            PolarisCatalogHook(polaris_conn()).create_table(
+                "sales", "orders", self.SCHEMA, catalog="c1", if_exists="skip"
+            )
+        assert info.value.retryable is False
 
     def test_create_table_if_exists(self, fake_polaris, polaris_conn):
         fake_polaris.route("POST", self.TABLES, _error(409, "Table already exists", "AlreadyExistsException"))

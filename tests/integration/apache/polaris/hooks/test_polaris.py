@@ -75,14 +75,17 @@ def test_rbac(conn, catalog_name):
     principal, principal_role, catalog_role = f"p_{suffix}", f"pr_{suffix}", f"cr_{suffix}"
     try:
         created = hook.create_principal(principal)
+        assert hook.create_principal(principal, if_exists="skip").name == principal
         assert created.name == principal
         assert "credentials" not in created.to_dict()
         hook.create_principal_role(principal_role)
         hook.create_principal_role(principal_role, if_exists="skip")
         hook.create_catalog_role(catalog_name, catalog_role)
+        assert hook.create_catalog_role(catalog_name, catalog_role, if_exists="skip").name == catalog_role
         hook.assign_principal_role(principal, principal_role)
         hook.assign_principal_role(principal, principal_role)  # idempotent
         hook.assign_catalog_role(principal_role, catalog_name, catalog_role)
+        hook.assign_catalog_role(principal_role, catalog_name, catalog_role)  # idempotent
         grant = {"type": "catalog", "privilege": "TABLE_READ_DATA"}
         hook.add_grant(catalog_name, catalog_role, grant)
         assert grant in [g.to_dict() for g in hook.list_grants(catalog_name, catalog_role)]
@@ -207,3 +210,40 @@ def test_invalid_table_definition_fails_with_an_explanation(conn, catalog_name):
     with pytest.raises(PolarisApiError, match="could not parse the table definition") as info:
         hook.create_table("bad", "t", schema)
     assert info.value.retryable is False
+
+
+def test_update_catalog_retries_after_a_concurrent_update(conn, catalog_name):
+    hook, other = PolarisManagementHook(conn()), PolarisManagementHook(conn())
+    read = hook.get_catalog
+
+    def read_then_race(name):
+        current = read(name)
+        if not other.get_catalog(name).properties.to_dict().get("by"):
+            other.update_catalog(name, properties={"by": "someone else"})  # makes `current` stale
+        return current
+
+    hook.get_catalog = read_then_race
+    properties = hook.update_catalog(catalog_name, properties={"owner": "airflow"}).properties.to_dict()
+    assert (properties["owner"], properties["by"]) == ("airflow", "someone else")
+
+
+def test_stale_versions_are_reported_as_stale(conn, catalog_name):
+    from apache_polaris.sdk.catalog.models.update_policy_request import UpdatePolicyRequest
+    from apache_polaris.sdk.management import UpdateCatalogRequest
+
+    management = PolarisManagementHook(conn())
+    current = management.get_catalog(catalog_name)
+    stale = UpdateCatalogRequest(
+        current_entity_version=current.entity_version + 5, properties=current.properties.to_dict()
+    )
+    with pytest.raises(PolarisConflictError) as info:
+        management.call(management.management_api.update_catalog, catalog_name, stale)
+    assert info.value.stale_version, info.value.error_type
+
+    hook = PolarisCatalogHook(conn(default_catalog=catalog_name))
+    hook.create_namespace("stale")
+    policy = hook.create_policy("stale", "p", "system.snapshot-expiry", content={"enable": True})
+    request = UpdatePolicyRequest(content='{"enable": false}', current_policy_version=policy.version + 5)
+    with pytest.raises(PolarisConflictError) as info:
+        hook.call(hook.policy_api.update_policy, *hook._scope("stale", None), "p", request)
+    assert info.value.stale_version, info.value.error_type

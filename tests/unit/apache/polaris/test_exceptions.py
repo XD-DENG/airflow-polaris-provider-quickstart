@@ -77,6 +77,20 @@ class TestPolarisApiError:
     def test_retryable_by_status_and_type(self, error, retryable):
         assert error.retryable is retryable
 
+    @pytest.mark.parametrize(
+        ("error_type", "already_exists", "stale_version"),
+        [
+            ("AlreadyExistsException", True, False),
+            ("CommitConflictException", False, True),
+            ("PolicyVersionMismatchException", False, True),
+            ("NamespaceNotEmptyException", False, False),
+            (None, False, False),
+        ],
+    )
+    def test_conflict_kinds(self, error_type, already_exists, stale_version):
+        error = PolarisConflictError(409, "conflict", error_type)
+        assert (error.already_exists, error.stale_version) == (already_exists, stale_version)
+
 
 class TestRetryable:
     def test_connection_errors_are_not_retryable(self):

@@ -30,10 +30,15 @@ def is_retryable_status(status: int) -> bool:
     return status in (408, 409, 429) or (status >= 500 and status != 501)
 
 
+#: The HTTP 409 type for a create that finds the entity in place.
+ALREADY_EXISTS_TYPE = "AlreadyExistsException"
+#: HTTP 409 types for an update based on a version that is no longer current; Polaris asks to
+#: retry after fetching the latest version.
+STALE_VERSION_TYPES = frozenset({"CommitConflictException", "PolicyVersionMismatchException"})
 #: Error types that mean a request conflicts with existing state, which a retry does not change.
 #: Other 409s (a concurrent commit, a stale policy version) may succeed when retried.
 PERMANENT_CONFLICT_TYPES = frozenset(
-    {"AlreadyExistsException", "NamespaceNotEmptyException", "PolicyMappingAlreadyExistsException"}
+    {ALREADY_EXISTS_TYPE, "NamespaceNotEmptyException", "PolicyMappingAlreadyExistsException"}
 )
 
 
@@ -108,7 +113,20 @@ class PolarisNotFoundError(PolarisApiError):
 
 class PolarisConflictError(PolarisApiError):
     """
-    HTTP 409: the entity already exists, or a concurrent update changed it first.
+    HTTP 409: the request conflicts with the entity's current state.
 
-    Only the second kind is retryable (see :data:`PERMANENT_CONFLICT_TYPES`).
+    The entity may already exist (:attr:`already_exists`), the update may be based on a version
+    that is no longer current (:attr:`stale_version`), or the state may forbid it, for example a
+    namespace that is not empty. Only stale versions and other concurrent changes are retryable
+    (see :data:`PERMANENT_CONFLICT_TYPES`).
     """
+
+    @property
+    def already_exists(self) -> bool:
+        """Whether a create found the entity already in place."""
+        return self.error_type == ALREADY_EXISTS_TYPE
+
+    @property
+    def stale_version(self) -> bool:
+        """Whether an update was based on a version that is no longer current."""
+        return self.error_type in STALE_VERSION_TYPES
