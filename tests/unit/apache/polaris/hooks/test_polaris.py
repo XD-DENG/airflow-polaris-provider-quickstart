@@ -44,10 +44,12 @@ from airflow.providers.apache.polaris.exceptions import (
 from airflow.providers.apache.polaris.hooks.polaris import (
     DEFAULT_SCOPE,
     UPDATE_ATTEMPTS,
+    UPDATE_RETRY_PAUSE,
     PolarisCatalogHook,
     PolarisConnectionConfig,
     PolarisHook,
     PolarisManagementHook,
+    _pause_before_retry,
     encode_namespace,
 )
 
@@ -73,6 +75,13 @@ def _jwt(claims: dict) -> str:
         return base64.urlsafe_b64encode(json.dumps(obj).encode()).rstrip(b"=").decode()
 
     return f"{enc({'alg': 'none'})}.{enc(claims)}.sig"
+
+
+@pytest.fixture
+def retry_pause():
+    """Replace the random pause before an update retry, so retry tests run instantly."""
+    with mock.patch(f"{HOOK_MODULE}._pause_before_retry", autospec=True) as pause:
+        yield pause
 
 
 def _error(status: int, message: str, error_type: str):
@@ -711,7 +720,7 @@ class TestManagementHook:
         with pytest.raises(PolarisConflictError):
             assign(PolarisManagementHook(polaris_conn()))
 
-    def test_update_catalog_retries_from_the_latest_version(self, fake_polaris, polaris_conn):
+    def test_update_catalog_retries_from_the_latest_version(self, fake_polaris, polaris_conn, retry_pause):
         # Between our read and our write another client set "c"; the retry must keep it.
         base = {"default-base-location": "file:///tmp/c1"}
         reads = iter([({**base, "a": "1"}, 7), ({**base, "a": "1", "c": "3"}, 8)])
@@ -732,22 +741,37 @@ class TestManagementHook:
         puts = [r.json for r in fake_polaris.calls("PUT", f"{MGMT}/catalogs/c1")]
         assert [put["currentEntityVersion"] for put in puts] == [7, 8]
         assert puts[1]["properties"] == {**base, "a": "1", "c": "3", "b": "2"}
+        retry_pause.assert_called_once_with()
 
-    def test_update_catalog_gives_up_after_the_last_attempt(self, fake_polaris, polaris_conn):
+    def test_update_catalog_gives_up_after_the_last_attempt(self, fake_polaris, polaris_conn, retry_pause):
         fake_polaris.route("GET", f"{MGMT}/catalogs/c1", (200, {**self.CATALOG, "entityVersion": 7}))
         fake_polaris.route("PUT", f"{MGMT}/catalogs/c1", _error(409, "changed", "CommitConflictException"))
         with pytest.raises(PolarisConflictError) as info:
             PolarisManagementHook(polaris_conn()).update_catalog("c1", properties={"b": "2"})
         assert info.value.retryable is True  # the task's retries can still help
         assert len(fake_polaris.calls("PUT", f"{MGMT}/catalogs/c1")) == UPDATE_ATTEMPTS
+        assert retry_pause.call_count == UPDATE_ATTEMPTS - 1  # before each retry, not after the last
 
     @pytest.mark.parametrize("error_type", ["AlreadyExistsException", None])
-    def test_update_catalog_does_not_retry_other_conflicts(self, fake_polaris, polaris_conn, error_type):
+    def test_update_catalog_does_not_retry_other_conflicts(
+        self, fake_polaris, polaris_conn, retry_pause, error_type
+    ):
         fake_polaris.route("GET", f"{MGMT}/catalogs/c1", (200, {**self.CATALOG, "entityVersion": 7}))
         fake_polaris.route("PUT", f"{MGMT}/catalogs/c1", _error(409, "conflict", error_type))
         with pytest.raises(PolarisConflictError):
             PolarisManagementHook(polaris_conn()).update_catalog("c1", properties={"b": "2"})
         assert len(fake_polaris.calls("PUT", f"{MGMT}/catalogs/c1")) == 1
+        retry_pause.assert_not_called()
+
+    def test_pause_before_retry_waits_a_random_short_time(self):
+        with (
+            mock.patch(f"{HOOK_MODULE}.random.uniform", autospec=True, return_value=0.42) as uniform,
+            mock.patch(f"{HOOK_MODULE}.time.sleep", autospec=True) as sleep,
+        ):
+            _pause_before_retry()
+        uniform.assert_called_once_with(*UPDATE_RETRY_PAUSE)
+        sleep.assert_called_once_with(0.42)
+        assert 0 < UPDATE_RETRY_PAUSE[0] < UPDATE_RETRY_PAUSE[1] <= 1
 
     def test_update_catalog_validates_before_reading(self, fake_polaris, polaris_conn):
         with pytest.raises(PolarisInvalidArgumentError, match="properties values must be strings"):
@@ -1066,7 +1090,7 @@ class TestCatalogHook:
         assert put["current-policy-version"] == 4
         assert json.loads(put["content"]) == {"enable": True}
 
-    def test_update_policy_retries_from_the_latest_version(self, fake_polaris, polaris_conn):
+    def test_update_policy_retries_from_the_latest_version(self, fake_polaris, polaris_conn, retry_pause):
         # Between our read and our write another client changed the description; the retry
         # updates the content only and keeps that description.
         loads = iter([(4, "old"), (5, "set by someone else")])
@@ -1090,6 +1114,7 @@ class TestCatalogHook:
         puts = [r.json for r in fake_polaris.calls("PUT", f"{self.POLICIES}/expiry")]
         assert [put["current-policy-version"] for put in puts] == [4, 5]
         assert puts[1]["description"] == "set by someone else"
+        retry_pause.assert_called_once_with()
 
     @pytest.mark.parametrize("if_exists", ["skip", "update"])
     def test_create_policy_raises_conflicts_other_than_already_exists(

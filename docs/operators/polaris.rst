@@ -72,8 +72,8 @@ PolarisUpdateCatalogOperator
 :class:`~airflow.providers.apache.polaris.operators.catalog.PolarisUpdateCatalogOperator` merges
 ``properties`` into the catalog's existing properties (or replaces them with
 ``replace_properties=True``) and can change ``storage_config_info``. It reads the catalog's
-current entity version first, as Polaris requires, and starts again from the latest version if the
-catalog changes in the meantime (Polaris then answers HTTP 409).
+current entity version first, as Polaris requires, and starts again from the latest version, after
+a short random pause, if the catalog changes in the meantime (Polaris then answers HTTP 409).
 
 .. exampleinclude:: /../tests/system/apache/polaris/example_polaris_provisioning.py
     :language: python

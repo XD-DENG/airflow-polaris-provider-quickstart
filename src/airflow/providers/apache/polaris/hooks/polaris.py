@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import base64
 import json
+import random
 import threading
 import time
 from dataclasses import dataclass, field
@@ -135,6 +136,8 @@ REALM_ERROR_TYPE = "MissingOrInvalidRealm"
 GRANT_NOT_FOUND_TYPE = "GRANT_NOT_FOUND"
 #: How often an update is attempted when Polaris keeps rejecting it as based on a stale version.
 UPDATE_ATTEMPTS = 3
+#: Range, in seconds, of the random pause before such a retry (see _pause_before_retry).
+UPDATE_RETRY_PAUSE = (0.1, 1.0)
 #: Token request failures caused by the connection's URL, which a retry cannot fix.
 _INVALID_URL_ERRORS = (
     requests.exceptions.InvalidURL,
@@ -233,6 +236,16 @@ def _json_equal(new: str | None, current: str | None) -> bool:
         return new_value == json.loads(current)
     except ValueError:
         return False
+
+
+def _pause_before_retry() -> None:
+    """
+    Wait a short, random time before retrying an update that lost a race.
+
+    Writers that collided on one version would otherwise all re-read and write again at once and
+    collide again; a random pause spreads them out, so one after the other succeeds.
+    """
+    time.sleep(random.uniform(*UPDATE_RETRY_PAUSE))
 
 
 def _template_hint(value: Any) -> str:
@@ -903,7 +916,8 @@ class PolarisHook(BaseHook):
         """
         Call ``update`` up to ``UPDATE_ATTEMPTS`` times while Polaris rejects it as stale.
 
-        ``update`` must read the entity's latest version on every call, as Polaris asks.
+        ``update`` must read the entity's latest version on every call, as Polaris asks. Each
+        retry waits a short random time first (:func:`_pause_before_retry`).
         """
         for _ in range(UPDATE_ATTEMPTS - 1):
             try:
@@ -914,6 +928,7 @@ class PolarisHook(BaseHook):
                 self.log.info(
                     "%s changed while it was being updated; retrying with its latest version.", what
                 )
+                _pause_before_retry()
         return update()
 
 
