@@ -141,7 +141,9 @@ with DAG(
 
     @task
     def check_sql(statements: list[str]) -> None:
-        expected = f"CALL {CATALOG}.system.expire_snapshots(table => '{NAMESPACE}.{TABLE}', older_than => "
+        expected = (
+            f"CALL {CATALOG}.system.expire_snapshots(table => '{CATALOG}.{NAMESPACE}.{TABLE}', older_than => "
+        )
         if len(statements) != 1 or not statements[0].startswith(expected):
             raise ValueError(f"Unexpected maintenance SQL: {statements}")
 

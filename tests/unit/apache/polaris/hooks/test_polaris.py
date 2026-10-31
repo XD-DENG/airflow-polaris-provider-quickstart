@@ -566,6 +566,7 @@ class TestEngineProperties:
             "token": "tok-1",
             "oauth2-server-uri": f"{fake_polaris.url}{TOKEN_PATH}",
             "scope": "PRINCIPAL_ROLE:ALL",  # used for token exchange; Iceberg Java's default is rejected
+            "rest.auth.type": "oauth2",
             "header.Polaris-Realm": "PROD",
         }
         assert "s3cr3t" not in json.dumps(props)

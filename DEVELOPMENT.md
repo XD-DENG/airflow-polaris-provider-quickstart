@@ -125,7 +125,8 @@ Polaris's policy schemas leave the settings of each maintenance type to a free-f
 arguments, passes a few same-named arguments through, and treats hyphenated compaction keys as
 Iceberg rewrite options; anything else is dropped (or raises with `strict=True`). Iceberg's
 `CALL` accepts only literals, so ages become UTC timestamps when the SQL is built. All generated
-statements were run on Spark 3.5 with Iceberg 1.10 against the quickstart's Polaris.
+statements were run on Spark 3.5 with Iceberg 1.10, and on Spark 4.1 with Iceberg 1.11 (the
+quickstart's Spark add-on), against the quickstart's Polaris.
 
 ### Upstream workarounds
 

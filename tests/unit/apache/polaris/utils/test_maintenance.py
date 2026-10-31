@@ -58,14 +58,14 @@ class TestSnapshotExpiry:
             },
         )
         assert to_spark_sql(item) == (
-            f"{CALL}.expire_snapshots(table => 'sales.orders', "
+            f"{CALL}.expire_snapshots(table => 'analytics.sales.orders', "
             "older_than => TIMESTAMP '2026-10-20 12:00:00+00:00', retain_last => 3)"
         )
 
     def test_fractional_days_and_pass_through_arguments(self):
         config = {"max_snapshot_age_days": 0.5, "clean_expired_metadata": True, "max_concurrent_deletes": 4}
         assert to_spark_sql(_item("system.snapshot-expiry", {"enable": True, "config": config})) == (
-            f"{CALL}.expire_snapshots(table => 'sales.orders', "
+            f"{CALL}.expire_snapshots(table => 'analytics.sales.orders', "
             "older_than => TIMESTAMP '2026-10-27 00:00:00+00:00', "
             "clean_expired_metadata => true, max_concurrent_deletes => 4)"
         )
@@ -80,7 +80,7 @@ class TestSnapshotExpiry:
     def test_without_config_uses_the_table_properties(self):
         # Iceberg then applies the table's history.expire.* properties.
         assert to_spark_sql(_item("system.snapshot-expiry", {"enable": True})) == (
-            f"{CALL}.expire_snapshots(table => 'sales.orders')"
+            f"{CALL}.expire_snapshots(table => 'analytics.sales.orders')"
         )
 
     @pytest.mark.parametrize(
@@ -108,7 +108,7 @@ class TestDataCompaction:
             "where": "day >= '2026-10-01'",
         }
         assert to_spark_sql(_item("system.data-compaction", {"enable": True, "config": config})) == (
-            f"{CALL}.rewrite_data_files(table => 'sales.orders', strategy => 'binpack', "
+            f"{CALL}.rewrite_data_files(table => 'analytics.sales.orders', strategy => 'binpack', "
             "options => map('max-concurrent-file-group-rewrites', '5', 'rewrite-all', 'false', "
             "'target-file-size-bytes', '134217728'), where => 'day >= \\'2026-10-01\\'')"
         )
@@ -122,7 +122,7 @@ class TestDataCompaction:
     def test_sort_strategy_with_sort_order(self):
         config = {"compaction_strategy": "sort", "sort_order": "zorder(a, b)"}
         assert to_spark_sql(_item("system.data-compaction", {"enable": True, "config": config})) == (
-            f"{CALL}.rewrite_data_files(table => 'sales.orders', strategy => 'sort', "
+            f"{CALL}.rewrite_data_files(table => 'analytics.sales.orders', strategy => 'sort', "
             "sort_order => 'zorder(a, b)')"
         )
 
@@ -139,7 +139,7 @@ class TestMetadataCompaction:
     def test_passes_spec_id_and_use_caching(self):
         config = {"spec_id": 1, "use_caching": False}
         assert to_spark_sql(_item("system.metadata-compaction", {"enable": True, "config": config})) == (
-            f"{CALL}.rewrite_manifests(table => 'sales.orders', spec_id => 1, use_caching => false)"
+            f"{CALL}.rewrite_manifests(table => 'analytics.sales.orders', spec_id => 1, use_caching => false)"
         )
 
 
@@ -153,21 +153,21 @@ class TestOrphanFileRemoval:
             "config": {"prefix_mismatch_mode": "IGNORE"},
         }
         assert to_spark_sql(_item("system.orphan-file-removal", content)) == (
-            f"{CALL}.remove_orphan_files(table => 'sales.orders', "
+            f"{CALL}.remove_orphan_files(table => 'analytics.sales.orders', "
             "older_than => TIMESTAMP '2026-09-27 12:00:00+00:00', prefix_mismatch_mode => 'IGNORE')"
         )
 
     def test_dry_run(self):
         assert to_spark_sql(_item("system.orphan-file-removal", {"enable": True}), dry_run=True) == (
-            f"{CALL}.remove_orphan_files(table => 'sales.orders', dry_run => true)"
+            f"{CALL}.remove_orphan_files(table => 'analytics.sales.orders', dry_run => true)"
         )
 
     def test_one_statement_per_location_inside_the_table(self):
         content = {"enable": True, "locations": [f"{self.LOCATION}/data", f"{self.LOCATION}/metadata/"]}
         item = _item("system.orphan-file-removal", content, table_location=f"{self.LOCATION}/")
         assert to_spark_sql(item).split(";\n") == [
-            f"{CALL}.remove_orphan_files(table => 'sales.orders', location => '{self.LOCATION}/data')",
-            f"{CALL}.remove_orphan_files(table => 'sales.orders', location => '{self.LOCATION}/metadata/')",
+            f"{CALL}.remove_orphan_files(table => 'analytics.sales.orders', location => '{self.LOCATION}/data')",
+            f"{CALL}.remove_orphan_files(table => 'analytics.sales.orders', location => '{self.LOCATION}/metadata/')",
         ]
 
     @pytest.mark.parametrize(
@@ -201,7 +201,7 @@ class TestUnknownKeys:
 
     def test_dropped_with_a_warning(self, caplog):
         with caplog.at_level(logging.WARNING, logger="airflow.providers.apache.polaris.utils.maintenance"):
-            assert to_spark_sql(self.ITEM) == f"{CALL}.expire_snapshots(table => 'sales.orders')"
+            assert to_spark_sql(self.ITEM) == f"{CALL}.expire_snapshots(table => 'analytics.sales.orders')"
         assert [record.args[1] for record in caplog.records] == ["key1", "max_ref_age_days"]
 
     def test_strict_raises(self):
@@ -238,11 +238,16 @@ class TestPolicies:
         with pytest.raises(PolarisInvalidArgumentError, match=match):
             to_spark_sql(_item(policy_type, content), **kwargs)
 
-    def test_quotes_identifiers_and_names_the_spark_catalog(self):
+    def test_spark_catalog_names_the_call_and_qualifies_the_table(self):
+        assert to_spark_sql(_item("system.snapshot-expiry", {"enable": True}), spark_catalog="polaris") == (
+            "CALL polaris.system.expire_snapshots(table => 'polaris.sales.orders')"
+        )
+
+    def test_quotes_identifiers_and_qualifies_with_the_spark_catalog(self):
         item = _item("system.data-compaction", {"enable": True})
         item.update(namespace=["sales.eu", "raw"], table="order`s")
         assert to_spark_sql(item, spark_catalog="my-polaris") == (
-            "CALL `my-polaris`.system.rewrite_data_files(table => '`sales.eu`.raw.`order``s`')"
+            "CALL `my-polaris`.system.rewrite_data_files(table => '`my-polaris`.`sales.eu`.raw.`order``s`')"
         )
 
     def test_escapes_quotes_in_string_values(self):

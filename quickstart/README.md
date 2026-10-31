@@ -120,8 +120,8 @@ provider never returns client secrets.)
    for example:
 
    ```
-   customers: policy 'keep-7-days' (inherited) -> CALL quickstart_catalog.system.expire_snapshots(table => 'sales.customers', older_than => TIMESTAMP '...', retain_last => 10)
-   orders: policy 'keep-30-days' (attached to the table) -> CALL quickstart_catalog.system.expire_snapshots(table => 'sales.orders', older_than => TIMESTAMP '...')
+   customers: policy 'keep-7-days' (inherited) -> CALL quickstart_catalog.system.expire_snapshots(table => 'quickstart_catalog.sales.customers', older_than => TIMESTAMP '...', retain_last => 10)
+   orders: policy 'keep-30-days' (attached to the table) -> CALL quickstart_catalog.system.expire_snapshots(table => 'quickstart_catalog.sales.orders', older_than => TIMESTAMP '...')
    ```
 
    Change a policy in Polaris and re-run: the plan follows. Nothing is executed here; the

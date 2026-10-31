@@ -77,8 +77,8 @@ def to_spark_sql(
     the same name. Any other key is dropped with a warning, or raises with ``strict=True``.
 
     :param item: One item of ``PolarisGetApplicablePoliciesOperator(per_table=True)``.
-    :param spark_catalog: Name of the Polaris catalog in Spark; defaults to the Polaris
-        catalog name.
+    :param spark_catalog: Name of the Polaris catalog in Spark, used for the ``CALL`` and to
+        qualify the table; defaults to the Polaris catalog name.
     :param strict: Raise on ``config`` keys this function does not map, instead of dropping them.
     :param dry_run: Only list orphan files (``dry_run => true``). Raises for other policy types,
         which have no dry run.
@@ -101,7 +101,11 @@ def to_spark_sql(
         raise PolarisInvalidArgumentError(f"{procedure} has no dry run; dry_run is for orphan-file removal.")
 
     config = dict(content.get("config") or {})
-    args: dict[str, Any] = {"table": ".".join(map(_identifier, [*item["namespace"], item["table"]]))}
+    catalog = spark_catalog or item["catalog"]
+    # Qualify the table with its catalog: Iceberg tries the first part of a shorter name as a catalog,
+    # logging a warning when there is none and failing when a Spark catalog is named like it.
+    table = [catalog, *item["namespace"], item["table"]]
+    args: dict[str, Any] = {"table": ".".join(map(_identifier, table))}
     locations: list[str | None] = [None]  # one statement, at the table's own location
     if procedure == "expire_snapshots":
         if "max_snapshot_age_days" in config:
@@ -145,7 +149,6 @@ def to_spark_sql(
                 procedure,
             )
 
-    catalog = spark_catalog or item["catalog"]
     return ";\n".join(
         _call(catalog, procedure, args if location is None else {**args, "location": location})
         for location in locations

@@ -448,7 +448,7 @@ The result is a ``CALL`` of one of Iceberg's
 
 .. code-block:: sql
 
-    CALL analytics.system.expire_snapshots(table => 'sales.orders',
+    CALL analytics.system.expire_snapshots(table => 'analytics.sales.orders',
         older_than => TIMESTAMP '2026-10-20 12:00:00+00:00', retain_last => 10)
 
 These are not queries: Iceberg adds ``CALL`` to Spark SQL for table maintenance, with named
@@ -501,9 +501,10 @@ not in the table are dropped with a warning; with ``strict=True`` they raise ins
 ``dry_run=True`` only lists orphan files and raises for the other types, which have no dry run.
 A disabled policy, an unknown policy type or schema version, and invalid values raise
 :class:`~airflow.providers.apache.polaris.exceptions.PolarisInvalidArgumentError`.
-``spark_catalog`` names the Polaris catalog in Spark when it differs from the Polaris name.
+``spark_catalog`` names the Polaris catalog in Spark, in the ``CALL`` and in its ``table``
+argument, when it differs from the Polaris name.
 
-The generated statements were run against Iceberg 1.10 on Spark 3.5. Iceberg's procedure
+The generated statements were run against Iceberg 1.10 on Spark 3.5 and Iceberg 1.11 on Spark 4.1. Iceberg's procedure
 arguments change between versions, so check the ones you use against your Iceberg release.
 
 Reference

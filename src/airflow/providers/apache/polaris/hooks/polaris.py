@@ -848,6 +848,8 @@ class PolarisHook(BaseHook):
             props["oauth2-server-uri"] = config.token_url or ""
             props["scope"] = config.scope or DEFAULT_SCOPE
         if engine == "spark":
+            # What Iceberg Java infers from a token anyway; naming it avoids the inference warning.
+            props["rest.auth.type"] = "oauth2"
             if config.realm:
                 props[f"header.{config.realm_header}"] = config.realm
             return props
