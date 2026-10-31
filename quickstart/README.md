@@ -203,11 +203,14 @@ It needs about 2 GB more memory, and the first start downloads the Spark image (
 the Iceberg jars (cached in the `spark-ivy` volume). Without `--with-spark`, none of this is
 started or installed.
 
-Two details of the setup, both specific to this local stack:
+Three details of the setup, all specific to this local stack:
 
 - Spark shares RustFS's network (`network_mode: service:rustfs`), because Polaris gives clients
   the catalog's storage endpoint `http://localhost:9000`; other services reach Spark Connect at
   `rustfs:15002`.
+- Spark prints its full command line when it starts, so `docker logs` for the `spark` service
+  shows `quickstart_user`'s client ID and secret. That is fine for this local stack; do not reuse
+  the setup with real credentials.
 - Spark uses RustFS's quickstart keys for storage instead of credentials vended by Polaris. RustFS
   refuses the batch deletes Iceberg uses (`DeleteObjects`) under the table-scoped credentials
   Polaris vends, so snapshot expiry would leave every file in place.

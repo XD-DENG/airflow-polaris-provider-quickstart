@@ -55,6 +55,13 @@ services:
       - spark.sql.catalog.${CATALOG_NAME:-quickstart_catalog}.credential=${QUICKSTART_USER_CLIENT_ID:-}:${QUICKSTART_USER_CLIENT_SECRET:-}
       - --conf
       - spark.sql.catalog.${CATALOG_NAME:-quickstart_catalog}.scope=PRINCIPAL_ROLE:ALL
+      # Name the auth type and Polaris's token endpoint explicitly: Iceberg would otherwise infer the
+      # first and fall back to <uri>/v1/oauth/tokens for the second, a fallback it plans to remove.
+      # The URL is the same, so nothing changes but the warnings.
+      - --conf
+      - spark.sql.catalog.${CATALOG_NAME:-quickstart_catalog}.rest.auth.type=oauth2
+      - --conf
+      - spark.sql.catalog.${CATALOG_NAME:-quickstart_catalog}.oauth2-server-uri=http://polaris:8181/api/catalog/v1/oauth/tokens
       - --conf
       - spark.sql.catalog.${CATALOG_NAME:-quickstart_catalog}.header.Polaris-Realm=${POLARIS_REALM:-POLARIS}
       - --conf
