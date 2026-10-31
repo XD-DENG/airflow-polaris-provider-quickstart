@@ -827,8 +827,8 @@ class PolarisHook(BaseHook):
         working. Trino accepts a scope only together with a credential, so the Trino properties
         carry the token alone and work until it expires (one hour by default); for a long-lived
         Trino catalog, configure ``iceberg.rest-catalog.oauth2.credential`` instead. With
-        ``auth_type=oidc`` the token cannot be refreshed through Polaris, so jobs must finish
-        before it expires.
+        ``auth_type=oidc`` the token cannot be refreshed through Polaris, so the Spark properties
+        turn Iceberg's token refresh off and jobs must finish before it expires.
 
         :param catalog: Polaris catalog (the warehouse). Defaults to the connection's
             ``default_catalog``.
@@ -850,6 +850,14 @@ class PolarisHook(BaseHook):
         if engine == "spark":
             # What Iceberg Java infers from a token anyway; naming it avoids the inference warning.
             props["rest.auth.type"] = "oauth2"
+            if config.auth_type == "oidc":
+                # Iceberg Java would refresh the identity provider's token by token exchange at
+                # Polaris's token endpoint, which cannot exchange it (and is disabled in realms
+                # with external authentication), so the attempts could only fail. Naming the
+                # identity provider's endpoint also stops Iceberg warning that it falls back to
+                # Polaris's; with refresh off, nothing is sent to it.
+                props["oauth2-server-uri"] = config.token_url or ""
+                props["token-refresh-enabled"] = "false"
             if config.realm:
                 props[f"header.{config.realm_header}"] = config.realm
             return props

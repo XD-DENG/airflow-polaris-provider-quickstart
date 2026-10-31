@@ -575,11 +575,12 @@ class TestEngineProperties:
         props = PolarisHook(polaris_conn(scope="PRINCIPAL_ROLE:etl")).get_iceberg_rest_properties(catalog="c")
         assert props["scope"] == "PRINCIPAL_ROLE:etl"
 
-    def test_spark_oidc_has_no_polaris_token_endpoint(self, fake_polaris, polaris_conn):
+    def test_spark_oidc_names_the_idp_endpoint_and_turns_refresh_off(self, fake_polaris, polaris_conn):
         fake_polaris.route("POST", "/idp", fake_polaris.token_responder)
         hook = PolarisHook(polaris_conn(auth_type="oidc", oauth2_server_uri=f"{fake_polaris.url}/idp"))
         props = hook.get_iceberg_rest_properties(catalog="c")
-        assert "oauth2-server-uri" not in props
+        assert props["oauth2-server-uri"] == f"{fake_polaris.url}/idp"  # not Polaris's endpoint
+        assert props["token-refresh-enabled"] == "false"  # Polaris cannot refresh an IdP's token
         assert "scope" not in props
         assert props["token"] == "tok-1"
 
