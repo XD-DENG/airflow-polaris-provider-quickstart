@@ -578,11 +578,25 @@ class TestEngineProperties:
     def test_spark_oidc_names_the_idp_endpoint_and_turns_refresh_off(self, fake_polaris, polaris_conn):
         fake_polaris.route("POST", "/idp", fake_polaris.token_responder)
         hook = PolarisHook(polaris_conn(auth_type="oidc", oauth2_server_uri=f"{fake_polaris.url}/idp"))
-        props = hook.get_iceberg_rest_properties(catalog="c")
-        assert props["oauth2-server-uri"] == f"{fake_polaris.url}/idp"  # not Polaris's endpoint
-        assert props["token-refresh-enabled"] == "false"  # Polaris cannot refresh an IdP's token
-        assert "scope" not in props
-        assert props["token"] == "tok-1"
+        assert hook.get_iceberg_rest_properties(catalog="c") == {
+            "uri": f"{fake_polaris.url}/api/catalog",
+            "warehouse": "c",
+            "token": "tok-1",
+            "rest.auth.type": "oauth2",
+            "oauth2-server-uri": f"{fake_polaris.url}/idp",  # not Polaris's endpoint
+            "token-refresh-enabled": "false",  # Polaris cannot exchange an IdP's token
+        }
+
+    def test_spark_static_token_turns_refresh_off(self, fake_polaris, polaris_conn):
+        hook = PolarisHook(polaris_conn(login=None, password="static-tok", auth_type="token"))
+        assert hook.get_iceberg_rest_properties(catalog="c") == {
+            "uri": f"{fake_polaris.url}/api/catalog",
+            "warehouse": "c",
+            "token": "static-tok",
+            "rest.auth.type": "oauth2",
+            "oauth2-server-uri": f"{fake_polaris.url}{TOKEN_PATH}",
+            "token-refresh-enabled": "false",  # a refresh would ask for scope "catalog", rejected
+        }
 
     def test_trino_gets_a_token_without_scope(self, fake_polaris, polaris_conn):
         # Trino rejects a catalog that sets oauth2.scope together with oauth2.token.
@@ -594,7 +608,19 @@ class TestEngineProperties:
             "iceberg.rest-catalog.warehouse": "c",
             "iceberg.rest-catalog.security": "OAUTH2",
             "iceberg.rest-catalog.oauth2.token": "tok-1",
+            "iceberg.rest-catalog.oauth2.token-refresh-enabled": "false",
             "iceberg.rest-catalog.http-headers": "Polaris-Realm: PROD",
+        }
+
+    def test_trino_oidc_gets_the_token_alone(self, fake_polaris, polaris_conn):
+        fake_polaris.route("POST", "/idp", fake_polaris.token_responder)
+        hook = PolarisHook(polaris_conn(auth_type="oidc", oauth2_server_uri=f"{fake_polaris.url}/idp"))
+        assert hook.get_iceberg_rest_properties(catalog="c", engine="trino") == {
+            "iceberg.rest-catalog.uri": f"{fake_polaris.url}/api/catalog",
+            "iceberg.rest-catalog.warehouse": "c",
+            "iceberg.rest-catalog.security": "OAUTH2",
+            "iceberg.rest-catalog.oauth2.token": "tok-1",
+            "iceberg.rest-catalog.oauth2.token-refresh-enabled": "false",
         }
 
     def test_trino_without_realm_sends_no_headers(self, polaris_conn):

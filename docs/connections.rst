@@ -163,11 +163,10 @@ Using the connection with engines
   returns Iceberg REST catalog properties for Spark (``engine="spark"``) or Trino
   (``engine="trino"``). They carry a short-lived token, never the client secret. With
   ``internal`` auth the Spark properties include the connection's scope, so Spark's Iceberg
-  client keeps the token fresh through Polaris token exchange. Trino accepts a scope only
-  together with a credential, so the Trino properties carry the token alone and work until it
-  expires. With ``oidc`` they name the identity provider's token endpoint and turn Iceberg's token
-  refresh off (Polaris cannot refresh an identity provider's token), so the job must finish
-  before the token expires.
+  client keeps the token fresh through Polaris token exchange. Otherwise the properties turn the
+  engine's token refresh off, so the job must finish before the token expires: Polaris cannot
+  exchange an identity provider's token (``oidc``) or a static one (``token``), and Trino accepts
+  a scope only together with a credential, so its properties carry the token alone.
 * With ``oidc``, set ``scope`` when the connection also sets ``audience``, ``resource``,
   ``client_secret_post`` or custom TLS verification: pyiceberg then sends the client secret in
   the request body and, without a scope, asks for ``catalog``, which most identity providers

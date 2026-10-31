@@ -824,11 +824,11 @@ class PolarisHook(BaseHook):
         Authentication: the engine gets a short-lived **token**, never the client secret. With
         ``auth_type=internal`` the Spark properties include the token endpoint and scope, so the
         Iceberg Java client keeps the token fresh through Polaris token exchange and long jobs keep
-        working. Trino accepts a scope only together with a credential, so the Trino properties
-        carry the token alone and work until it expires (one hour by default); for a long-lived
-        Trino catalog, configure ``iceberg.rest-catalog.oauth2.credential`` instead. With
-        ``auth_type=oidc`` the token cannot be refreshed through Polaris, so the Spark properties
-        turn Iceberg's token refresh off and jobs must finish before it expires.
+        working. Otherwise the token cannot be refreshed, and the properties turn the engine's
+        token refresh off, so jobs must finish before it expires (one hour by default for Polaris
+        tokens): with ``auth_type=oidc`` or ``token`` Polaris cannot exchange it, and Trino accepts
+        no scope next to a token. For a long-lived Trino catalog, configure
+        ``iceberg.rest-catalog.oauth2.credential`` instead.
 
         :param catalog: Polaris catalog (the warehouse). Defaults to the connection's
             ``default_catalog``.
@@ -842,27 +842,28 @@ class PolarisHook(BaseHook):
             "warehouse": self.resolve_catalog(catalog),
             "token": self.get_token(),
         }
-        if config.auth_type == "internal" and engine == "spark":
-            # Iceberg Java refreshes the token by token exchange, asking for this scope; its default
-            # ("catalog") is rejected by Polaris. Trino refuses a scope without a credential.
-            props["oauth2-server-uri"] = config.token_url or ""
-            props["scope"] = config.scope or DEFAULT_SCOPE
         if engine == "spark":
             # What Iceberg Java infers from a token anyway; naming it avoids the inference warning.
             props["rest.auth.type"] = "oauth2"
-            if config.auth_type == "oidc":
-                # Iceberg Java would refresh the identity provider's token by token exchange at
-                # Polaris's token endpoint, which cannot exchange it (and is disabled in realms
-                # with external authentication), so the attempts could only fail. Naming the
-                # identity provider's endpoint also stops Iceberg warning that it falls back to
-                # Polaris's; with refresh off, nothing is sent to it.
+            if config.auth_type == "internal":
+                # Iceberg Java refreshes the token by token exchange, asking for this scope; its
+                # default ("catalog") is rejected by Polaris.
                 props["oauth2-server-uri"] = config.token_url or ""
+                props["scope"] = config.scope or DEFAULT_SCOPE
+            else:
+                # Iceberg Java would refresh the token by token exchange asking for scope "catalog",
+                # which Polaris rejects (and Polaris cannot exchange an identity provider's token),
+                # so the attempts could only fail. Naming an endpoint stops Iceberg warning that it
+                # falls back to Polaris's; with refresh off, nothing is sent to it.
+                props["oauth2-server-uri"] = config.token_url or config.catalog_url + INTERNAL_TOKEN_PATH
                 props["token-refresh-enabled"] = "false"
             if config.realm:
                 props[f"header.{config.realm_header}"] = config.realm
             return props
         trino = {f"iceberg.rest-catalog.{_TRINO_KEYS[key]}": value for key, value in props.items()}
         trino["iceberg.rest-catalog.security"] = "OAUTH2"
+        # Trino would refresh the token by the same token exchange, without a Polaris scope.
+        trino["iceberg.rest-catalog.oauth2.token-refresh-enabled"] = "false"
         if config.realm:
             trino["iceberg.rest-catalog.http-headers"] = f"{config.realm_header}: {config.realm}"
         return trino
