@@ -208,9 +208,10 @@ Three details of the setup, all specific to this local stack:
 - Spark shares RustFS's network (`network_mode: service:rustfs`), because Polaris gives clients
   the catalog's storage endpoint `http://localhost:9000`; other services reach Spark Connect at
   `rustfs:15002`.
-- Spark prints its full command line when it starts, so `docker logs` for the `spark` service
-  shows `quickstart_user`'s client ID and secret. That is fine for this local stack; do not reuse
-  the setup with real credentials.
+- Spark prints its full command line when it starts, so `quickstart_user`'s credential is not
+  on it: the service gets it as environment variables and writes it to a Spark properties file,
+  and Spark's UI shows it redacted. Like any container environment, it is still visible to
+  `docker inspect`.
 - Spark uses RustFS's quickstart keys for storage instead of credentials vended by Polaris. RustFS
   refuses the batch deletes Iceberg uses (`DeleteObjects`) under the table-scoped credentials
   Polaris vends, so snapshot expiry would leave every file in place.

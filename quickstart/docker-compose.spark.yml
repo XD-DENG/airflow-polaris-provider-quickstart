@@ -28,13 +28,23 @@ services:
     user: root  # writes the downloaded Iceberg jars to the spark-ivy volume
     environment:
       SPARK_NO_DAEMONIZE: "1"
+      QUICKSTART_USER_CLIENT_ID: ${QUICKSTART_USER_CLIENT_ID:-}
+      QUICKSTART_USER_CLIENT_SECRET: ${QUICKSTART_USER_CLIENT_SECRET:-}
     # Spark authenticates to Polaris as quickstart_user, whose credentials start.sh passes in
-    # (without start.sh they are empty and Spark cannot log in). For storage it uses RustFS's
+    # (without start.sh they are empty and Spark cannot log in). Spark prints its whole command line
+    # when it starts, so the credential goes into a properties file instead, written from the
+    # environment, and spark.redaction.regex also hides it in Spark's UI. For storage it uses RustFS's
     # quickstart keys, which upstream's file also gives Polaris, rather than credentials vended by
     # Polaris: RustFS refuses the batch deletes Iceberg uses (DeleteObjects) under the
     # table-scoped credentials Polaris vends, so snapshot expiry could not delete any file.
     command:
-      - /opt/spark/sbin/start-connect-server.sh
+      - bash
+      - -c
+      - |
+        echo "spark.sql.catalog.${CATALOG_NAME:-quickstart_catalog}.credential=$$QUICKSTART_USER_CLIENT_ID:$$QUICKSTART_USER_CLIENT_SECRET" \
+          > /tmp/polaris-credential.conf
+        exec /opt/spark/sbin/start-connect-server.sh --properties-file /tmp/polaris-credential.conf "$$@"
+      - start-connect-server  # $0 of the script above; the items below are its arguments
       - --packages
       - org.apache.iceberg:iceberg-spark-runtime-4.1_2.13:1.11.0,org.apache.iceberg:iceberg-aws-bundle:1.11.0
       - --conf
@@ -52,7 +62,7 @@ services:
       - --conf
       - spark.sql.catalog.${CATALOG_NAME:-quickstart_catalog}.warehouse=${CATALOG_NAME:-quickstart_catalog}
       - --conf
-      - spark.sql.catalog.${CATALOG_NAME:-quickstart_catalog}.credential=${QUICKSTART_USER_CLIENT_ID:-}:${QUICKSTART_USER_CLIENT_SECRET:-}
+      - spark.redaction.regex=(?i)secret|password|token|access[.]key|credential
       - --conf
       - spark.sql.catalog.${CATALOG_NAME:-quickstart_catalog}.scope=PRINCIPAL_ROLE:ALL
       # Name the auth type and Polaris's token endpoint explicitly: Iceberg would otherwise infer the
