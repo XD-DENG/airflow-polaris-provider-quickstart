@@ -65,7 +65,7 @@ Client Secret or Token (password)
 
 Extra (optional)
     A JSON dictionary. On Airflow 3.2 and later the connection form shows these as separate
-    fields; on Airflow 3.0 and 3.1, enter them as JSON in **Extra**.
+    fields; on Airflow 3.1, enter them as JSON in **Extra**.
 
     * ``auth_type``: ``internal`` (default), ``oidc`` or ``token``.
     * ``realm``: realm to send in the realm header on every Polaris request, and on ``internal``

@@ -39,8 +39,9 @@ uv pip install --python .venv/bin/python --no-sources --override dev/overrides.t
 - `--no-sources` skips the `tool.uv.sources` workspace entries, which only resolve inside the
   Airflow monorepo.
 - `--override dev/overrides.txt` installs `apache-polaris==1.8.0`. The provider requires
-  `>=1.9.0`, the first release expected to carry the upstream dependency-range fix (drop the
-  unused `boto3` pin, widen `pydantic`). Remove the override once 1.9.0 is on PyPI.
+  `>=1.9.0`, the first release expected to carry the upstream dependency-range fixes (the unused
+  `boto3` pin dropped in apache/polaris#5926, and `pydantic` widened to `>=2.12.0,<3` in
+  apache/polaris#5947, still open). Remove the override once 1.9.0 is on PyPI.
 
 ## Checks
 
@@ -91,6 +92,13 @@ demo Dags, and an optional Spark add-on that runs the table maintenance for real
 ## Design notes
 
 Decisions a reviewer may wonder about, and why the code looks the way it does.
+
+### Minimum Airflow version
+
+`apache-airflow>=3.1.1` is the oldest version whose constraints the Polaris SDK installs with.
+Airflow 3.0.0 to 3.1.0 pin PyYAML 6.0.2, below the SDK's `PyYAML>=6.0.3`. From 3.1.1 on, the
+constraints pin pydantic 2.12.3 or later, inside the SDK's range once apache/polaris#5947 is
+released.
 
 ### Scope
 

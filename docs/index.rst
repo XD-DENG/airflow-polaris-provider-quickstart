@@ -127,12 +127,12 @@ For the minimum Airflow version supported, see ``Requirements`` below.
 Requirements
 ------------
 
-The minimum Apache Airflow version supported by this provider distribution is ``3.0.0``.
+The minimum Apache Airflow version supported by this provider distribution is ``3.1.1``.
 
 ==========================================  ==================
 PIP package                                 Version required
 ==========================================  ==================
-``apache-airflow``                          ``>=3.0.0``
+``apache-airflow``                          ``>=3.1.1``
 ``apache-airflow-providers-common-compat``  ``>=1.22.0``
 ``apache-polaris``                          ``>=1.9.0``
 ==========================================  ==================
