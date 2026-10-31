@@ -133,6 +133,13 @@ NAMESPACE_SEPARATOR = "\x1f"
 REALM_ERROR_TYPE = "MissingOrInvalidRealm"
 #: Polaris answers HTTP 400 with this type when revoking a role assignment or grant that is absent.
 GRANT_NOT_FOUND_TYPE = "GRANT_NOT_FOUND"
+#: The HTTP 409 that means "already exists". Other 409s mean a concurrent change, see below.
+ALREADY_EXISTS_TYPE = "AlreadyExistsException"
+#: HTTP 409 types for an update based on a version that is no longer current; Polaris asks to
+#: retry after fetching the latest version.
+VERSION_CONFLICT_TYPES = frozenset({"CommitConflictException", "PolicyVersionMismatchException"})
+#: How often an update is attempted when it keeps losing to concurrent changes.
+UPDATE_ATTEMPTS = 3
 #: Token request failures caused by the connection's URL, which a retry cannot fix.
 _INVALID_URL_ERRORS = (
     requests.exceptions.InvalidURL,
@@ -858,11 +865,16 @@ class PolarisHook(BaseHook):
     def _create_or_get(
         self, if_exists: IfExists, what: str, create: Callable[[], _T], get: Callable[[], _T]
     ) -> _T:
-        """Run ``create``; if the entity already exists and ``if_exists="skip"``, return ``get()``."""
+        """
+        Run ``create``; if the entity already exists and ``if_exists="skip"``, return ``get()``.
+
+        Only a 409 ``AlreadyExistsException`` counts as existing; any other 409 is a concurrent
+        change and is raised, as retryable.
+        """
         try:
             return create()
-        except PolarisConflictError:
-            if if_exists == "skip":
+        except PolarisConflictError as e:
+            if if_exists == "skip" and e.error_type == ALREADY_EXISTS_TYPE:
                 self.log.info("%s already exists; skipping.", what)
                 return get()
             raise
@@ -888,12 +900,23 @@ class PolarisHook(BaseHook):
             raise
         return True
 
-    def _ignore_conflict(self, method: Callable[..., Any], *args: Any, **kwargs: Any) -> None:
-        """Call an assign/attach method; an existing assignment or attachment counts as success."""
-        try:
-            self.call(method, *args, **kwargs)
-        except PolarisConflictError:
-            self.log.info("Nothing to %s: already in place.", method.__name__.replace("_", " "))
+    def _update_latest(self, what: str, update: Callable[[], _T]) -> _T:
+        """
+        Run ``update``, which reads the entity's current version itself, again if it lost a race.
+
+        Polaris rejects an update based on a version that is no longer current (HTTP 409) and asks
+        to retry after fetching the latest version; ``update`` does that on every attempt.
+        """
+        for _ in range(UPDATE_ATTEMPTS - 1):
+            try:
+                return update()
+            except PolarisConflictError as e:
+                if e.error_type not in VERSION_CONFLICT_TYPES:
+                    raise
+                self.log.info(
+                    "%s changed while it was being updated; retrying with its latest version.", what
+                )
+        return update()
 
 
 class PolarisManagementHook(PolarisHook):
@@ -951,7 +974,8 @@ class PolarisManagementHook(PolarisHook):
         """
         Update a catalog's properties and/or storage configuration.
 
-        Reads the current entity version first, as Polaris requires for optimistic concurrency.
+        Reads the current entity version first, as Polaris requires for optimistic concurrency, and
+        starts again from the latest version if the catalog changes in the meantime.
 
         :param catalog_name: Catalog to update.
         :param properties: Properties to set. Merged into the existing ones unless
@@ -960,24 +984,28 @@ class PolarisManagementHook(PolarisHook):
         :param replace_properties: Replace all properties instead of merging.
         :return: The updated catalog.
         """
-        current = self.get_catalog(catalog_name)
-        merged: dict[str, str] | None = None
-        if properties is not None:
-            existing = (
-                {} if replace_properties else (current.properties.to_dict() if current.properties else {})
-            )
-            merged = {**existing, **properties}
-        body: dict[str, Any] = {"currentEntityVersion": current.entity_version}
-        if merged is not None:
-            body["properties"] = _string_map("properties", merged)
-        if storage_config_info:
-            body["storageConfigInfo"] = (
-                storage_config_info.to_dict()
-                if isinstance(storage_config_info, StorageConfigInfo)
-                else _json_object("storage_config_info", storage_config_info)
-            )
-        request = _VerbatimUpdateCatalogRequest.of(body)
-        return self.call(self.management_api.update_catalog, catalog_name, request)
+
+        def update() -> Catalog:
+            current = self.get_catalog(catalog_name)
+            merged: dict[str, str] | None = None
+            if properties is not None:
+                existing = (
+                    {} if replace_properties else (current.properties.to_dict() if current.properties else {})
+                )
+                merged = {**existing, **properties}
+            body: dict[str, Any] = {"currentEntityVersion": current.entity_version}
+            if merged is not None:
+                body["properties"] = _string_map("properties", merged)
+            if storage_config_info:
+                body["storageConfigInfo"] = (
+                    storage_config_info.to_dict()
+                    if isinstance(storage_config_info, StorageConfigInfo)
+                    else _json_object("storage_config_info", storage_config_info)
+                )
+            request = _VerbatimUpdateCatalogRequest.of(body)
+            return self.call(self.management_api.update_catalog, catalog_name, request)
+
+        return self._update_latest(f"Catalog {catalog_name!r}", update)
 
     def delete_catalog(self, catalog_name: str, if_missing: IfMissing = "fail") -> bool:
         """
@@ -1067,7 +1095,7 @@ class PolarisManagementHook(PolarisHook):
     def assign_principal_role(self, principal_name: str, role_name: str) -> None:
         """Assign a principal role to a principal. Assigning an already-assigned role is a no-op."""
         request = GrantPrincipalRoleRequest(principal_role=PrincipalRole(name=role_name))
-        self._ignore_conflict(self.management_api.assign_principal_role, principal_name, request)
+        self.call(self.management_api.assign_principal_role, principal_name, request)
 
     def revoke_principal_role(
         self, principal_name: str, role_name: str, if_missing: IfMissing = "fail"
@@ -1116,7 +1144,7 @@ class PolarisManagementHook(PolarisHook):
     ) -> None:
         """Assign a catalog role to a principal role. Assigning an already-assigned role is a no-op."""
         request = GrantCatalogRoleRequest(catalog_role=CatalogRole(name=catalog_role_name))
-        self._ignore_conflict(
+        self.call(
             self.management_api.assign_catalog_role_to_principal_role,
             principal_role_name,
             catalog_name,
@@ -1618,8 +1646,8 @@ class PolarisCatalogHook(PolarisHook):
         )
         try:
             response = self.call(self.policy_api.create_policy, *self._scope(namespace, catalog), request)
-        except PolarisConflictError:
-            if if_exists == "fail":
+        except PolarisConflictError as e:
+            if if_exists == "fail" or e.error_type != ALREADY_EXISTS_TYPE:
                 raise
             existing = self.load_policy(namespace, policy_name, catalog)
             if existing.policy_type != policy_type:
@@ -1628,7 +1656,7 @@ class PolarisCatalogHook(PolarisHook):
                     f"not {policy_type!r}; drop it first or use another name."
                 ) from None
             if if_exists == "update":
-                return self.update_policy(namespace, policy_name, content, description, catalog, existing)
+                return self.update_policy(namespace, policy_name, content, description, catalog)
             self.log.info("Policy %r already exists; skipping.", policy_name)
             return existing
         return _policy(response)
@@ -1640,27 +1668,32 @@ class PolarisCatalogHook(PolarisHook):
         content: str | dict[str, Any] | None = None,
         description: str | None = None,
         catalog: str | None = None,
-        current: Policy | None = None,
     ) -> Policy:
         """
         Update a policy's content and/or description; a no-op when nothing changes.
 
         Polaris replaces both fields on every update, so a field that is not given keeps its
-        current value.
+        current value. The update starts from the latest policy version, again if the policy
+        changes in the meantime.
         """
-        current = current or self.load_policy(namespace, policy_name, catalog)
-        new_content = self._content(content) if content is not None else current.content
-        new_description = description if description is not None else current.description
-        if _json_equal(new_content, current.content) and new_description == current.description:
-            self.log.info("Policy %r is already up to date.", policy_name)
-            return current
-        request = UpdatePolicyRequest(
-            description=new_description, content=new_content, current_policy_version=current.version
-        )
-        response = self.call(
-            self.policy_api.update_policy, *self._scope(namespace, catalog), policy_name, request
-        )
-        return _policy(response)
+
+        def update() -> Policy:
+            current = self.load_policy(namespace, policy_name, catalog)
+            new_content = self._content(content) if content is not None else current.content
+            new_description = description if description is not None else current.description
+            if _json_equal(new_content, current.content) and new_description == current.description:
+                self.log.info("Policy %r is already up to date.", policy_name)
+                return current
+            request = UpdatePolicyRequest(
+                description=new_description, content=new_content, current_policy_version=current.version
+            )
+            return _policy(
+                self.call(
+                    self.policy_api.update_policy, *self._scope(namespace, catalog), policy_name, request
+                )
+            )
+
+        return self._update_latest(f"Policy {policy_name!r}", update)
 
     def drop_policy(
         self,
