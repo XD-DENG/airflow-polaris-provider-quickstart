@@ -413,7 +413,12 @@ per (table, policy), ready for dynamic task mapping:
         "catalog": "analytics",
         "namespace": ["sales"],
         "table": "orders",
-        "policy": {"name": "...", "type": "system.snapshot-expiry", "inherited": True, "content": {...}, ...},
+        "policy": {
+            "name": "...",
+            "type": "system.snapshot-expiry",
+            "inherited": True,
+            "content": {...},
+        },
         # only for system.orphan-file-removal: the table's base location, so a task can check
         # that the policy's "locations" stay inside it
         "table_location": "s3://lake/sales/orders",

@@ -140,7 +140,7 @@ with DAG(
             raise ValueError(f"Expected the namespace policy to apply to {TABLE!r}, got {resolved}")
 
     @task
-    def check_sql(statements: list[str]) -> None:
+    def check_sql(statements) -> None:
         expected = (
             f"CALL {CATALOG}.system.expire_snapshots(table => '{CATALOG}.{NAMESPACE}.{TABLE}', older_than => "
         )
