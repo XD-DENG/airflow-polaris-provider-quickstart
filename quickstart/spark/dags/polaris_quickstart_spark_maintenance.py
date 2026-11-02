@@ -67,6 +67,14 @@ POLICIES = {
 POLICY_TYPES = [policy_type for policy_type, _ in POLICIES.values()]
 
 
+def table_state(spark) -> str:
+    row = spark.sql(
+        f"SELECT (SELECT count(*) FROM {TABLE}.files) AS files, "
+        f"(SELECT count(*) FROM {TABLE}.snapshots) AS snapshots"
+    ).first()
+    return f"{row.files} data files, {row.snapshots} snapshots"
+
+
 @dag(schedule=None, tags=["polaris", "quickstart", "spark"])
 def polaris_quickstart_spark_maintenance():
     create_namespace = PolarisCreateNamespaceOperator(
@@ -121,19 +129,12 @@ def polaris_quickstart_spark_maintenance():
 
     @task.pyspark(conn_id=SPARK_CONN_ID)
     def run_maintenance(items: list[dict[str, Any]], spark=None) -> None:
-        def table_state() -> str:
-            row = spark.sql(
-                f"SELECT (SELECT count(*) FROM {TABLE}.files) AS files, "
-                f"(SELECT count(*) FROM {TABLE}.snapshots) AS snapshots"
-            ).first()
-            return f"{row.files} data files, {row.snapshots} snapshots"
-
-        print(f"Before: {table_state()}")
+        print(f"Before: {table_state(spark)}")
         for item in sorted(items, key=lambda item: POLICY_TYPES.index(item["policy"]["type"])):
             sql = to_spark_sql(item)
             print(f"{item['table']}: policy {item['policy']['name']!r} -> {sql}")
             print(f"  {spark.sql(sql).collect()}")
-        print(f"After: {table_state()}")
+        print(f"After: {table_state(spark)}")
 
     create_namespace >> create_table >> write_rows() >> resolve
     policies >> resolve
