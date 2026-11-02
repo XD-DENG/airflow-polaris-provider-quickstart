@@ -23,7 +23,8 @@ services:
     image: apache/spark:4.1.3
     # Share RustFS's network: Polaris tells clients to reach storage at localhost:9000 (the
     # catalog's `endpoint`, meant for clients on your machine), which here is RustFS itself.
-    # Other services therefore reach Spark Connect at rustfs:15002.
+    # Spark then has no address of its own; other services reach Spark Connect at spark:15002,
+    # an alias of RustFS's (see the rustfs service).
     network_mode: service:rustfs
     user: root  # writes the downloaded Iceberg jars to the spark-ivy volume
     environment:
@@ -92,6 +93,10 @@ services:
       start_period: 30s
 
   rustfs:
+    networks:
+      default:
+        aliases:
+          - spark  # Spark Connect (spark:15002), served from RustFS's network
     ports:
       # Spark's web UI, served from RustFS's network (see the spark service).
       - "4040:4040"

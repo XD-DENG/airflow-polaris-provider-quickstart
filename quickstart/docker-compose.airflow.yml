@@ -79,7 +79,7 @@ services:
         fi
         # Only with the Spark add-on (docker-compose.spark.yml), which sets QUICKSTART_SPARK.
         if [ "$${QUICKSTART_SPARK:-}" = true ] && ! airflow connections get spark_quickstart > /dev/null 2>&1; then
-          airflow connections add spark_quickstart --conn-type spark_connect --conn-host rustfs --conn-port 15002
+          airflow connections add spark_quickstart --conn-type spark_connect --conn-host spark --conn-port 15002
         fi
         exec airflow standalone
     ports:

@@ -185,7 +185,7 @@ This adds `docker-compose.spark.yml` to the stack:
   `quickstart_catalog` points at Polaris and authenticates as `quickstart_user`. Spark's UI is at
   http://localhost:4040;
 - Airflow's Spark provider in the Airflow image (the pure-Python Spark Connect client, no Java),
-  and a `spark_quickstart` connection (`spark_connect`, `rustfs:15002`);
+  and a `spark_quickstart` connection (`spark_connect`, `spark:15002`);
 - the **`polaris_quickstart_spark_maintenance`** Dag, which creates table `spark_demo.events`,
   writes three rows on Spark (three data files, three snapshots), declares data-compaction,
   manifest-rewrite and snapshot-expiry policies on the namespace, resolves them, turns each into an
@@ -206,8 +206,9 @@ started or installed.
 Three details of the setup, all specific to this local stack:
 
 - Spark shares RustFS's network (`network_mode: service:rustfs`), because Polaris gives clients
-  the catalog's storage endpoint `http://localhost:9000`; other services reach Spark Connect at
-  `rustfs:15002`.
+  the catalog's storage endpoint `http://localhost:9000`, which there is RustFS. Spark therefore
+  has no address of its own: other services reach Spark Connect at `spark:15002`, a network alias
+  of the `rustfs` service.
 - `quickstart_user`'s credential and the storage keys are kept off Spark's command line, which
   Spark prints when it starts: the service gets the credential as environment variables and writes
   both to a Spark properties file, and Spark's UI shows them redacted. The credential is still
