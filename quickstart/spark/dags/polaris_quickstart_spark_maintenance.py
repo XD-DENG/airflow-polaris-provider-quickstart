@@ -99,6 +99,9 @@ def polaris_quickstart_spark_maintenance():
         for i in range(3):
             spark.sql(f"INSERT INTO {TABLE} VALUES ({i}, 'click')")
 
+    rows_written = write_rows()
+    create_namespace >> create_table >> rows_written
+
     policies = []
     for name, (policy_type, config) in POLICIES.items():
         create = PolarisCreatePolicyOperator(
@@ -116,7 +119,7 @@ def polaris_quickstart_spark_maintenance():
             policy_name=name,
             target={"type": "namespace", "path": [NAMESPACE]},
         )
-        create_namespace >> create >> attach
+        rows_written >> create >> attach
         policies.append(attach)
 
     resolve = PolarisGetApplicablePoliciesOperator(
@@ -136,7 +139,6 @@ def polaris_quickstart_spark_maintenance():
             print(f"  {spark.sql(sql).collect()}")
         print(f"After: {table_state(spark)}")
 
-    create_namespace >> create_table >> write_rows() >> resolve
     policies >> resolve
     run_maintenance(resolve.output)
 
