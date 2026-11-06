@@ -26,7 +26,7 @@ Everything runs as ``quickstart_user`` in ``quickstart_catalog``:
    rewrite, and snapshot expiry keeping only the latest snapshot;
 4. asks Polaris which of these three types of policies apply to the table;
 5. turns each into an Iceberg procedure call with ``to_spark_sql`` and runs it on Spark, then logs
-   the table's data files and snapshots before and after.
+   the table's data files, manifests and snapshots before and after.
 
 Each run writes three more rows and compacts them away again. Needs the Spark add-on
 (``./start.sh --with-spark``); see README.md.
@@ -68,11 +68,13 @@ POLICY_TYPES = [policy_type for policy_type, _ in POLICIES.values()]
 
 
 def table_state(spark) -> str:
+    # Counts for the current snapshot (files, manifests) and for the whole table (snapshots).
     row = spark.sql(
         f"SELECT (SELECT count(*) FROM {TABLE}.files) AS files, "
+        f"(SELECT count(*) FROM {TABLE}.manifests) AS manifests, "
         f"(SELECT count(*) FROM {TABLE}.snapshots) AS snapshots"
     ).first()
-    return f"{row.files} data files, {row.snapshots} snapshots"
+    return f"{row.files} data files, {row.manifests} manifests, {row.snapshots} snapshots"
 
 
 @dag(schedule=None, tags=["polaris", "quickstart", "spark"])
