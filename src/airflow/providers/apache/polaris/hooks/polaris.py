@@ -138,6 +138,9 @@ GRANT_NOT_FOUND_TYPE = "GRANT_NOT_FOUND"
 UPDATE_ATTEMPTS = 3
 #: Range, in seconds, of the random pause before such a retry (see _pause_before_retry).
 UPDATE_RETRY_PAUSE = (0.1, 1.0)
+#: How often a create with ``if_exists`` is attempted when the entity Polaris reports as existing
+#: cannot be read (see PolarisHook._create_or_get).
+CREATE_ATTEMPTS = 2
 #: Token request failures caused by the connection's URL, which a retry cannot fix.
 _INVALID_URL_ERRORS = (
     requests.exceptions.InvalidURL,
@@ -882,25 +885,38 @@ class PolarisHook(BaseHook):
                 return result
 
     def _create_or_get(
-        self, if_exists: IfExists, what: str, create: Callable[[], _T], get: Callable[[], _T]
+        self,
+        if_exists: IfExists | IfPolicyExists,
+        what: str,
+        create: Callable[[], _T],
+        get: Callable[[], _T],
     ) -> _T:
         """
-        Run ``create``; if the entity already exists and ``if_exists="skip"``, return ``get()``.
+        Run ``create``; if the entity already exists and ``if_exists`` is not ``"fail"``, return ``get()``.
 
-        Only a 409 ``AlreadyExistsException`` counts as existing; other 409s are raised. If
-        ``get()`` finds nothing, the name belongs to another kind of entity (a table's name taken
-        by a view, for example), and the original conflict is raised.
+        Only a 409 ``AlreadyExistsException`` counts as existing; other 409s are raised. ``get``
+        reads the existing entity (and may update it). When it finds nothing (HTTP 404), another
+        client may have dropped the entity since the create, so ``create`` runs again, up to
+        ``CREATE_ATTEMPTS`` times. If every attempt finds the name taken but nothing to read, the
+        name belongs to another kind of entity (a table's name taken by a view, for example), and
+        the conflict is raised.
         """
-        try:
-            return create()
-        except PolarisConflictError as e:
-            if if_exists != "skip" or not e.already_exists:
-                raise
-            self.log.info("%s already exists; skipping.", what)
+        for _ in range(CREATE_ATTEMPTS):
             try:
-                return get()
+                return create()
+            except PolarisConflictError as e:
+                if if_exists == "fail" or not e.already_exists:
+                    raise
+                conflict = e
+            try:
+                existing = get()
             except PolarisNotFoundError:
-                raise e from None
+                self.log.info("%s was reported as existing but could not be read.", what)
+                continue
+            if if_exists == "skip":
+                self.log.info("%s already exists; skipping.", what)
+            return existing
+        raise conflict
 
     def _skip_missing(
         self, if_missing: IfMissing, method: Callable[..., Any], *args: Any, **kwargs: Any
@@ -1669,22 +1685,25 @@ class PolarisCatalogHook(PolarisHook):
         request = CreatePolicyRequest(
             name=policy_name, type=policy_type, description=description, content=self._content(content)
         )
-        try:
-            response = self.call(self.policy_api.create_policy, *self._scope(namespace, catalog), request)
-        except PolarisConflictError as e:
-            if if_exists == "fail" or not e.already_exists:
-                raise
-            existing = self.load_policy(namespace, policy_name, catalog)
-            if existing.policy_type != policy_type:
+        scope = self._scope(namespace, catalog)
+
+        def get_existing() -> Policy:
+            policy = self.load_policy(namespace, policy_name, catalog)
+            if policy.policy_type != policy_type:
                 raise PolarisInvalidArgumentError(
-                    f"Policy {policy_name!r} already exists with type {existing.policy_type!r}, "
+                    f"Policy {policy_name!r} already exists with type {policy.policy_type!r}, "
                     f"not {policy_type!r}; drop it first or use another name."
-                ) from None
+                )
             if if_exists == "update":
                 return self.update_policy(namespace, policy_name, content, description, catalog)
-            self.log.info("Policy %r already exists; skipping.", policy_name)
-            return existing
-        return _policy(response)
+            return policy
+
+        return self._create_or_get(
+            if_exists,
+            f"Policy {policy_name!r}",
+            lambda: _policy(self.call(self.policy_api.create_policy, *scope, request)),
+            get_existing,
+        )
 
     def update_policy(
         self,

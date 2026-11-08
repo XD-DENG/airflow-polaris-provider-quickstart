@@ -227,6 +227,44 @@ def test_update_catalog_retries_after_a_concurrent_update(conn, catalog_name):
     assert (properties["owner"], properties["by"]) == ("airflow", "someone else")
 
 
+def test_create_namespace_if_exists_after_a_concurrent_drop(conn, catalog_name):
+    # Another client drops the namespace between Polaris's "already exists" and the hook's read.
+    hook = PolarisCatalogHook(conn(default_catalog=catalog_name))
+    other = PolarisCatalogHook(conn(default_catalog=catalog_name))
+    other.create_namespace("race", properties={"by": "someone else"})
+    read = hook.get_namespace_properties
+
+    def drop_then_read(*args, **kwargs):
+        other.drop_namespace("race", if_missing="skip")
+        return read(*args, **kwargs)
+
+    hook.get_namespace_properties = drop_then_read
+    hook.create_namespace("race", properties={"owner": "airflow"}, if_exists="skip")
+    properties = other.get_namespace_properties("race")
+    assert (properties.get("owner"), properties.get("by")) == ("airflow", None)
+
+
+@pytest.mark.parametrize("if_exists", ["skip", "update"])
+def test_create_policy_if_exists_after_a_concurrent_drop(conn, catalog_name, if_exists):
+    # Another client drops the policy between Polaris's "already exists" and the hook's read.
+    hook = PolarisCatalogHook(conn(default_catalog=catalog_name))
+    other = PolarisCatalogHook(conn(default_catalog=catalog_name))
+    hook.create_namespace("race")
+    other.create_policy("race", "p", "system.snapshot-expiry", content={"enable": False})
+    load = hook.load_policy
+
+    def drop_then_load(*args, **kwargs):
+        other.drop_policy("race", "p", if_missing="skip")
+        return load(*args, **kwargs)
+
+    hook.load_policy = drop_then_load
+    policy = hook.create_policy(
+        "race", "p", "system.snapshot-expiry", content={"enable": True}, if_exists=if_exists
+    )
+    assert json.loads(policy.content) == {"enable": True}
+    assert json.loads(other.load_policy("race", "p").content) == {"enable": True}
+
+
 def test_stale_versions_are_reported_as_stale(conn, catalog_name):
     from apache_polaris.sdk.catalog.models.update_policy_request import UpdatePolicyRequest
     from apache_polaris.sdk.management import UpdateCatalogRequest

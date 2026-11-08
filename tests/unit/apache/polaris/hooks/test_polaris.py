@@ -1156,6 +1156,62 @@ class TestCatalogHook:
         assert info.value.retryable is True
         assert not fake_polaris.calls("GET", f"{self.POLICIES}/expiry")
 
+    @pytest.mark.parametrize(
+        ("if_exists", "reads"),
+        [
+            pytest.param("skip", [_error(404, "gone", "NoSuchPolicyException")], id="skip"),
+            pytest.param("update", [_error(404, "gone", "NoSuchPolicyException")], id="update"),
+            pytest.param(
+                "update",
+                [
+                    (200, {"policy": {**POLICY, "content": json.dumps({"enable": False}), "version": 4}}),
+                    _error(404, "gone", "NoSuchPolicyException"),
+                ],
+                id="update_dropped_after_the_type_check",
+            ),
+        ],
+    )
+    def test_create_policy_if_exists_after_a_concurrent_drop(
+        self, fake_polaris, polaris_conn, if_exists, reads
+    ):
+        # Another client drops the policy between Polaris's "already exists" and our read of it
+        # (or, with "update", before update_policy reads it): the create runs again.
+        creates = iter(
+            [
+                _error(409, "exists", "AlreadyExistsException"),
+                (200, {"policy": {**self.POLICY, "content": json.dumps({"enable": True})}}),
+            ]
+        )
+        reads = iter(reads)
+        fake_polaris.route("POST", self.POLICIES, lambda _r: next(creates))
+        fake_polaris.route("GET", f"{self.POLICIES}/expiry", lambda _r: next(reads))
+        policy = PolarisCatalogHook(polaris_conn()).create_policy(
+            "sales",
+            "expiry",
+            "system.snapshot-expiry",
+            content={"enable": True},
+            catalog="c1",
+            if_exists=if_exists,
+        )
+        assert (policy.version, json.loads(policy.content)) == (0, {"enable": True})
+        posts = [r.json for r in fake_polaris.calls("POST", self.POLICIES)]
+        assert len(posts) == 2
+        assert posts[0] == posts[1]
+        assert not fake_polaris.calls("PUT", f"{self.POLICIES}/expiry")
+
+    def test_create_policy_if_exists_raises_the_conflict_when_the_policy_stays_unreadable(
+        self, fake_polaris, polaris_conn
+    ):
+        fake_polaris.route("POST", self.POLICIES, _error(409, "Policy exists", "AlreadyExistsException"))
+        fake_polaris.route("GET", f"{self.POLICIES}/expiry", _error(404, "gone", "NoSuchPolicyException"))
+        with pytest.raises(PolarisConflictError, match="Policy exists") as info:
+            PolarisCatalogHook(polaris_conn()).create_policy(
+                "sales", "expiry", "system.snapshot-expiry", catalog="c1", if_exists="skip"
+            )
+        assert info.value.already_exists
+        assert len(fake_polaris.calls("POST", self.POLICIES)) == 2
+        assert len(fake_polaris.calls("GET", f"{self.POLICIES}/expiry")) == 2
+
     def test_create_policy_if_exists_update_is_noop_when_unchanged(self, fake_polaris, polaris_conn):
         old = {**self.POLICY, "content": json.dumps({"enable": True}), "version": 4}
         fake_polaris.route("POST", self.POLICIES, _error(409, "exists", "AlreadyExistsException"))
@@ -1334,6 +1390,44 @@ class TestNamespaces:
         with pytest.raises(PolarisConflictError) as info:
             hook.create_namespace("sales", catalog="c1")
         assert info.value.retryable is False
+
+    @pytest.mark.parametrize(
+        ("creates", "reads", "expected"),
+        [
+            pytest.param(
+                [
+                    _error(409, "exists", "AlreadyExistsException"),
+                    (200, {"namespace": ["sales"], "properties": {"owner": "new"}}),
+                ],
+                [_error(404, "gone", "NoSuchNamespaceException")],
+                {"owner": "new"},
+                id="dropped",
+            ),
+            pytest.param(
+                [
+                    _error(409, "exists", "AlreadyExistsException"),
+                    _error(409, "exists", "AlreadyExistsException"),
+                ],
+                [
+                    _error(404, "gone", "NoSuchNamespaceException"),
+                    (200, {"namespace": ["sales"], "properties": {"owner": "other"}}),
+                ],
+                {"owner": "other"},
+                id="dropped_and_created_again",
+            ),
+        ],
+    )
+    def test_create_namespace_if_exists_after_a_concurrent_drop(
+        self, fake_polaris, polaris_conn, creates, reads, expected
+    ):
+        # Another client drops the namespace between Polaris's "already exists" and our read (and
+        # may create it again before our next attempt): the create runs again.
+        creates, reads = iter(creates), iter(reads)
+        fake_polaris.route("POST", self.NAMESPACES, lambda _r: next(creates))
+        fake_polaris.route("GET", f"{self.NAMESPACES}/sales", lambda _r: next(reads))
+        hook = PolarisCatalogHook(polaris_conn())
+        assert hook.create_namespace("sales", catalog="c1", if_exists="skip") == expected
+        assert len(fake_polaris.calls("POST", self.NAMESPACES)) == 2
 
     def test_update_properties_sends_updates_and_removals_separately(self, fake_polaris, polaris_conn):
         # Polaris answers 409 "Concurrent modification" to one request carrying both.
@@ -1561,6 +1655,9 @@ class TestTables:
                 "sales", "orders", self.SCHEMA, catalog="c1", if_exists="skip"
             )
         assert info.value.retryable is False
+        # The create is tried once more first, in case the table was dropped in between.
+        assert len(fake_polaris.calls("POST", self.TABLES)) == 2
+        assert len(fake_polaris.calls("GET", f"{self.TABLES}/orders")) == 2
 
     def test_create_table_if_exists(self, fake_polaris, polaris_conn):
         fake_polaris.route("POST", self.TABLES, _error(409, "Table already exists", "AlreadyExistsException"))
