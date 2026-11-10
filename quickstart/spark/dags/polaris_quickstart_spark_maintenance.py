@@ -15,21 +15,20 @@
 # specific language governing permissions and limitations
 # under the License.
 """
-Quickstart, Spark add-on: policy-driven table maintenance, run for real on Spark.
+Quickstart, Spark add-on: policy-driven table maintenance on Spark.
 
-Everything runs as ``quickstart_user`` in ``quickstart_catalog``:
+Polaris stores maintenance policies and resolves which ones apply to a table; an engine (here
+Spark) runs them. In practice, different parties own the steps:
 
-1. creates namespace ``spark_demo`` and table ``spark_demo.events``;
-2. writes three rows on Spark, one ``INSERT`` each, so the table has three data files and three
-   snapshots;
-3. declares three maintenance policies on the namespace: data compaction (bin-pack), manifest
-   rewrite, and snapshot expiry keeping only the latest snapshot;
-4. asks Polaris which of these three types of policies apply to the table;
-5. turns each into an Iceberg procedure call with ``to_spark_sql`` and runs it on Spark, then logs
-   the table's data files, manifests and snapshots before and after.
+- **Data engineers** create the table and load it: ``create_namespace``, ``create_table``,
+  ``write_rows``.
+- **The platform team** declares the policies once, on the namespace, so every table in it
+  inherits them: the ``create_*`` and ``attach_*`` tasks.
+- **A scheduled maintenance job** resolves each table's policies and runs them on Spark:
+  ``resolve_policies``, ``run_maintenance`` (which logs the table's files before and after).
 
-Each run writes three more rows and compacts them away again. Needs the Spark add-on
-(``./start.sh --with-spark``); see README.md.
+For the demo, everything runs in one Dag as ``quickstart_user``, whose ``CATALOG_MANAGE_CONTENT``
+grant covers all of it. Needs ``./start.sh --with-spark``; see README.md.
 """
 
 from __future__ import annotations
@@ -77,7 +76,7 @@ def table_state(spark) -> str:
     return f"{row.files} data files, {row.manifests} manifests, {row.snapshots} snapshots"
 
 
-@dag(schedule=None, tags=["polaris", "quickstart", "spark"])
+@dag(schedule=None, tags=["polaris", "quickstart", "spark"], doc_md=__doc__)
 def polaris_quickstart_spark_maintenance():
     create_namespace = PolarisCreateNamespaceOperator(
         task_id="create_namespace", polaris_conn_id=POLARIS_CONN_ID, namespace=NAMESPACE
