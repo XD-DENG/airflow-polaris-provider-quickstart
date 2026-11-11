@@ -187,9 +187,10 @@ This adds `docker-compose.spark.yml` to the stack:
 - Airflow's Spark provider in the Airflow image (the pure-Python Spark Connect client, no Java),
   and a `spark_quickstart` connection (`spark_connect`, `spark:15002`);
 - the **`polaris_quickstart_spark_maintenance`** Dag, which creates table `spark_demo.events`,
-  writes three rows on Spark (three data files, manifests and snapshots), declares data-compaction,
-  manifest-rewrite and snapshot-expiry policies on the namespace, resolves them, turns each into an
-  Iceberg procedure call with `to_spark_sql` and runs it on Spark. The first run logs:
+  writes three rows on Spark (three data files, manifests and snapshots), declares
+  data-compaction, metadata-compaction and snapshot-expiry policies on the namespace, resolves
+  them, turns each into an Iceberg procedure call with `to_spark_sql` and runs it on Spark. The
+  first run logs:
 
   ```
   Before: 3 data files, 3 manifests, 3 snapshots

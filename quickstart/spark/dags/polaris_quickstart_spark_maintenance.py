@@ -51,15 +51,13 @@ POLARIS_CONN_ID = "polaris_quickstart_user"
 SPARK_CONN_ID = "spark_quickstart"
 NAMESPACE = "spark_demo"
 TABLE = f"{NAMESPACE}.events"
-# Declared in the order they run: compaction first, so the expiry that follows also removes the
-# snapshots compaction replaced.
+# Each policy is named after its type. Declared in the order they run: compaction first, so the
+# expiry that follows also removes the snapshots compaction replaced.
 POLICIES = {
-    "compact": ("system.data-compaction", {"compaction_strategy": "bin-pack", "min-input-files": 2}),
-    "rewrite-manifests": ("system.metadata-compaction", {}),
-    "keep-latest-snapshot": (
-        "system.snapshot-expiry",
-        {"max_snapshot_age_days": 0, "min_snapshot_to_keep": 1},
-    ),
+    "data-compaction": ("system.data-compaction", {"compaction_strategy": "bin-pack", "min-input-files": 2}),
+    "metadata-compaction": ("system.metadata-compaction", {}),
+    # Keeps only the latest snapshot.
+    "snapshot-expiry": ("system.snapshot-expiry", {"max_snapshot_age_days": 0, "min_snapshot_to_keep": 1}),
 }
 # The policy types this Dag resolves and runs, in that order. Policies of other types (for example
 # one attached to the whole catalog) are not even resolved.
@@ -105,8 +103,9 @@ def polaris_quickstart_spark_maintenance():
 
     policies = []
     for name, (policy_type, config) in POLICIES.items():
+        task_suffix = name.replace("-", "_")  # policy names use hyphens, task IDs underscores
         create = PolarisCreatePolicyOperator(
-            task_id=f"create_{name}",
+            task_id=f"create_{task_suffix}_policy",
             polaris_conn_id=POLARIS_CONN_ID,
             namespace=NAMESPACE,
             policy_name=name,
@@ -114,7 +113,7 @@ def polaris_quickstart_spark_maintenance():
             content={"version": "2025-02-03", "enable": True, "config": config},
         )
         attach = PolarisAttachPolicyOperator(
-            task_id=f"attach_{name}",
+            task_id=f"attach_{task_suffix}_policy",
             polaris_conn_id=POLARIS_CONN_ID,
             namespace=NAMESPACE,
             policy_name=name,
