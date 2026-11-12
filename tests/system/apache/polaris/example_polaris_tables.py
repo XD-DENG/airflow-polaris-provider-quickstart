@@ -17,9 +17,9 @@
 """
 Manage namespaces and Iceberg tables in a Polaris catalog.
 
-The Dag creates a catalog with two namespaces and a partitioned, sorted table, updates namespace
-and table properties, renames the table into the other namespace, drops it while keeping its
-files, and registers it again from its metadata file. Teardown tasks remove everything, even
+The Dag creates a catalog with a namespace and a partitioned, sorted table, updates namespace
+and table properties, renames the table, drops it while keeping its files, and registers it again
+from its metadata file. Teardown tasks remove everything, even
 after a failure. It uses the ``polaris_default`` connection, whose principal must be allowed to
 create catalogs.
 """
@@ -78,9 +78,6 @@ with DAG(
         properties={"owner": "data-eng"},
     )
     # [END howto_operator_polaris_create_namespace]
-    create_archive_namespace = PolarisCreateNamespaceOperator(
-        task_id="create_archive_namespace", catalog=CATALOG, namespace="archive"
-    )
 
     # [START howto_operator_polaris_update_namespace_properties]
     update_namespace_properties = PolarisUpdateNamespacePropertiesOperator(
@@ -133,14 +130,13 @@ with DAG(
         catalog=CATALOG,
         namespace="sales",
         table="orders",
-        new_namespace="archive",
         new_table="orders_2026",
     )
     # [END howto_operator_polaris_rename_table]
 
     @task
     def get_metadata_location() -> str | None:
-        return PolarisCatalogHook().load_table("archive", "orders_2026", catalog=CATALOG)["metadata-location"]
+        return PolarisCatalogHook().load_table("sales", "orders_2026", catalog=CATALOG)["metadata-location"]
 
     metadata_location = get_metadata_location()
 
@@ -148,7 +144,7 @@ with DAG(
     drop_table = PolarisDropTableOperator(
         task_id="drop_table",
         catalog=CATALOG,
-        namespace="archive",
+        namespace="sales",
         table="orders_2026",
     )
     # [END howto_operator_polaris_drop_table]
@@ -174,7 +170,7 @@ with DAG(
     drop_renamed_table = PolarisDropTableOperator(
         task_id="drop_renamed_table",
         catalog=CATALOG,
-        namespace="archive",
+        namespace="sales",
         table="orders_2026",
         trigger_rule=TriggerRule.ALL_DONE,
     )
@@ -186,23 +182,15 @@ with DAG(
         trigger_rule=TriggerRule.ALL_DONE,
     )
     # [END howto_operator_polaris_drop_namespace]
-    drop_archive_namespace = PolarisDropNamespaceOperator(
-        task_id="drop_archive_namespace",
-        catalog=CATALOG,
-        namespace="archive",
-        trigger_rule=TriggerRule.ALL_DONE,
-    )
     delete_catalog = PolarisDeleteCatalogOperator(
         task_id="delete_catalog", catalog_name=CATALOG, trigger_rule=TriggerRule.ALL_DONE
     )
 
-    create_catalog >> [create_namespace, create_archive_namespace]
-    create_namespace >> update_namespace_properties >> create_table >> update_table_properties
-    [update_table_properties, create_archive_namespace] >> rename_table >> metadata_location
+    create_catalog >> create_namespace >> update_namespace_properties >> create_table
+    create_table >> update_table_properties >> rename_table >> metadata_location
     metadata_location >> drop_table >> register_table
     register_table >> [drop_registered_table, drop_renamed_table]
-    [drop_registered_table, drop_renamed_table] >> drop_namespace >> drop_archive_namespace
-    drop_archive_namespace >> delete_catalog
+    [drop_registered_table, drop_renamed_table] >> drop_namespace >> delete_catalog
 
     from tests_common.test_utils.watcher import watcher
 

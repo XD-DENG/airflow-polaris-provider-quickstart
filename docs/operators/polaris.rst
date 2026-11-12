@@ -189,6 +189,10 @@ PolarisRenameTableOperator
 table, optionally into another namespace of the same catalog. When re-run after a successful
 rename (the table is gone, its new name exists) it succeeds and returns ``False``.
 
+Since Polaris 1.9.0, a move into another namespace is refused (HTTP 403) unless the table's
+files lie within the destination namespace's location, which is not the case for a table created
+in its source namespace, or the catalog enables ``ALLOW_UNSTRUCTURED_TABLE_LOCATION``.
+
 .. exampleinclude:: /../tests/system/apache/polaris/example_polaris_tables.py
     :language: python
     :dedent: 4

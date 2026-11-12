@@ -141,7 +141,6 @@ def test_namespace_lifecycle(conn, catalog_name):
 def test_table_lifecycle(conn, catalog_name):
     hook = PolarisCatalogHook(conn(default_catalog=catalog_name))
     hook.create_namespace("sales")
-    hook.create_namespace("archive")
     schema = {
         "type": "struct",
         "fields": [
@@ -170,13 +169,13 @@ def test_table_lifecycle(conn, catalog_name):
     assert (result["updated"], result["removed"]) == (["tier"], ["owner"])
     assert hook.update_table_properties("sales", "orders", updates={"tier": "gold"})["updated"] == []
 
-    assert hook.rename_table("sales", "orders", "orders_v2", new_namespace="archive") is True
-    assert (
-        hook.rename_table("sales", "orders", "orders_v2", new_namespace="archive", if_missing="skip") is False
-    )
-    metadata_location = hook.load_table("archive", "orders_v2")["metadata-location"]
+    # Within the namespace: Polaris 1.9.0+ refuses moving a table into a namespace whose location
+    # does not contain the table's files.
+    assert hook.rename_table("sales", "orders", "orders_v2") is True
+    assert hook.rename_table("sales", "orders", "orders_v2", if_missing="skip") is False
+    metadata_location = hook.load_table("sales", "orders_v2")["metadata-location"]
 
-    assert hook.drop_table("archive", "orders_v2") is True  # the metadata files stay
+    assert hook.drop_table("sales", "orders_v2") is True  # the metadata files stay
     registered = hook.register_table("sales", "orders", metadata_location)
     assert registered["metadata"]["table-uuid"] == uuid
     assert hook.register_table("sales", "orders", metadata_location, if_exists="skip")

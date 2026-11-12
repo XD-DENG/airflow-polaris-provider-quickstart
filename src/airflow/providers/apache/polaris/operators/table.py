@@ -313,7 +313,9 @@ class PolarisRenameTableOperator(PolarisCatalogBaseOperator):
     :param namespace: Current namespace of the table, as ``"a.b"`` or ``["a", "b"]``.
     :param table: Current table name.
     :param new_table: New table name.
-    :param new_namespace: New namespace; defaults to the current one.
+    :param new_namespace: New namespace; defaults to the current one. Since Polaris 1.9.0 a move
+        is refused (HTTP 403) unless the table's files lie within the new namespace's location
+        or the catalog enables ``ALLOW_UNSTRUCTURED_TABLE_LOCATION``.
     :param catalog: Catalog; defaults to the connection's ``default_catalog``.
     :param if_missing: ``"skip"`` (default) succeeds when the table is gone but its new name
         exists, i.e. it was already renamed. A table missing under both names always fails.

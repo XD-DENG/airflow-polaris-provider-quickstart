@@ -130,16 +130,14 @@ provider never returns client secrets.)
 **`polaris_quickstart_tables`**: manages namespaces and tables in `quickstart_catalog` with the
 provider's operators, as `root`:
 
-1. creates namespaces `inventory` and `inventory_archive`, and updates the properties of
-   `inventory` (sets `retention`, removes `draft`);
+1. creates namespace `inventory` and updates its properties (sets `retention`, removes `draft`);
 2. creates table `inventory.stock`, partitioned by day and sorted by SKU (schema, partition spec
    and sort order in the Iceberg REST JSON shapes);
-3. renames it to `inventory_archive.stock_2026`;
+3. renames it to `inventory.stock_2026`;
 4. drops it *without* purging, so its data and metadata files stay in storage (see them in the
    RustFS console under `bucket123/inventory/stock/`);
 5. registers it again, as `inventory.stock`, from the metadata file `create_table` returned;
-6. sets snapshot-retention table properties on it;
-7. drops the now empty `inventory_archive` namespace and logs the final state.
+6. sets snapshot-retention table properties on it and logs the final state.
 
 Every run ends in the same state, so it can be re-run. The table operators never request storage
 credentials, and their results (in XCom) contain only the table's name, UUID, locations and format

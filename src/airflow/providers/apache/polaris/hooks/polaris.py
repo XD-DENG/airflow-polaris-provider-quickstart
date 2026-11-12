@@ -1621,6 +1621,9 @@ class PolarisCatalogHook(PolarisHook):
         """
         Rename a table, optionally moving it to another namespace of the same catalog.
 
+        Since Polaris 1.9.0 a move is refused (HTTP 403) unless the table's files lie within the
+        new namespace's location or the catalog enables ``ALLOW_UNSTRUCTURED_TABLE_LOCATION``.
+
         :param if_missing: With ``"skip"``, a missing source table whose new name already exists
             counts as already renamed (a re-run). A missing source without that is always an error.
         :return: ``True`` if renamed, ``False`` if it had already been renamed.

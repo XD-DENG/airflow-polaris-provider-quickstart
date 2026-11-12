@@ -19,14 +19,12 @@ Quickstart: manage namespaces and tables in Polaris with operators.
 
 Everything runs in ``quickstart_catalog`` as ``root``:
 
-1. create namespaces ``inventory`` and ``inventory_archive``, and update the properties of the
-   first (one property set, one removed);
+1. create namespace ``inventory`` and update its properties (one property set, one removed);
 2. create table ``inventory.stock``, partitioned by day and sorted by SKU;
-3. rename it to ``inventory_archive.stock_2026``;
+3. rename it to ``inventory.stock_2026``;
 4. drop it *without* purging: its data and metadata files stay in storage...
 5. ...so it can be registered again, as ``inventory.stock``, from its metadata file;
-6. set table properties (snapshot retention) on the registered table;
-7. drop the now empty ``inventory_archive`` namespace and log the final state.
+6. set table properties (snapshot retention) on the registered table, and log the final state.
 
 Every run ends in the same state, so the Dag can be re-run. Open the task logs and XComs to see
 what each step returned.
@@ -37,7 +35,6 @@ from __future__ import annotations
 from airflow.providers.apache.polaris.hooks.polaris import PolarisCatalogHook
 from airflow.providers.apache.polaris.operators.namespace import (
     PolarisCreateNamespaceOperator,
-    PolarisDropNamespaceOperator,
     PolarisUpdateNamespacePropertiesOperator,
 )
 from airflow.providers.apache.polaris.operators.table import (
@@ -74,9 +71,6 @@ def polaris_quickstart_tables():
         namespace="inventory",
         properties={"owner": "supply-chain", "draft": "true"},
     )
-    create_archive = PolarisCreateNamespaceOperator(
-        task_id="create_archive_namespace", polaris_conn_id=ROOT_CONN_ID, namespace="inventory_archive"
-    )
     update_namespace = PolarisUpdateNamespacePropertiesOperator(
         task_id="update_namespace_properties",
         polaris_conn_id=ROOT_CONN_ID,
@@ -106,13 +100,12 @@ def polaris_quickstart_tables():
         polaris_conn_id=ROOT_CONN_ID,
         namespace="inventory",
         table="stock",
-        new_namespace="inventory_archive",
         new_table="stock_2026",
     )
     drop_table = PolarisDropTableOperator(
         task_id="drop_table_keep_files",
         polaris_conn_id=ROOT_CONN_ID,
-        namespace="inventory_archive",
+        namespace="inventory",
         table="stock_2026",
     )
     register_table = PolarisRegisterTableOperator(
@@ -133,9 +126,6 @@ def polaris_quickstart_tables():
             "history.expire.min-snapshots-to-keep": "5",
         },
     )
-    drop_archive = PolarisDropNamespaceOperator(
-        task_id="drop_archive_namespace", polaris_conn_id=ROOT_CONN_ID, namespace="inventory_archive"
-    )
 
     @task
     def show_state() -> None:
@@ -147,16 +137,8 @@ def polaris_quickstart_tables():
         print(f"inventory.stock: uuid {metadata['table-uuid']}, metadata {table['metadata-location']}")
         print(f"inventory.stock properties: {metadata.get('properties')}")
 
-    [create_inventory, create_archive] >> update_namespace >> create_table
-    (
-        create_table
-        >> rename_table
-        >> drop_table
-        >> register_table
-        >> update_table
-        >> drop_archive
-        >> show_state()
-    )
+    create_inventory >> update_namespace >> create_table
+    create_table >> rename_table >> drop_table >> register_table >> update_table >> show_state()
 
 
 polaris_quickstart_tables()
