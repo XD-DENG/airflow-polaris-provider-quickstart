@@ -22,7 +22,7 @@ services:
   # Upstream's file uses apache/polaris:latest; pin the version this provider is tested with, so
   # the quickstart behaves the same on every machine until it is deliberately updated.
   polaris:
-    image: apache/polaris:1.8.0
+    image: apache/polaris:1.9.0
 
   # Upstream's bucket-setup fails when the bucket already exists, so running `up` again on a
   # stack that is already running (for example to add Airflow to it) would stop at this step.

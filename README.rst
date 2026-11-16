@@ -21,10 +21,8 @@
 .. NOTE: the "Pre-release" paragraph below is standalone-only; Breeze regenerates this file in the
    Airflow tree.
 
-**Pre-release:** this provider is not on PyPI yet, and it requires ``apache-polaris>=1.9.0``, which
-is not released either. To try it, run the quickstart in ``quickstart/`` (Docker, no install; see
-``quickstart/README.md``). To develop it, see ``DEVELOPMENT.md``, which installs
-``apache-polaris==1.8.0`` instead.
+**Pre-release:** this provider is not on PyPI yet. To try it, run the quickstart in ``quickstart/``
+(Docker, no install; see ``quickstart/README.md``). To develop it, see ``DEVELOPMENT.md``.
 
 .. IF YOU WANT TO MODIFY TEMPLATE FOR THIS FILE, YOU SHOULD MODIFY THE TEMPLATE
    ``PROVIDER_README_TEMPLATE.rst.jinja2`` IN the ``dev/breeze/src/airflow_breeze/templates`` DIRECTORY

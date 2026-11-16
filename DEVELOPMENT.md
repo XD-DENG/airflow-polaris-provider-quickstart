@@ -31,17 +31,13 @@ the quickstart also need Docker with Compose v2.
 
 ```bash
 uv venv --python 3.11 .venv
-uv pip install --python .venv/bin/python --no-sources --override dev/overrides.txt \
+uv pip install --python .venv/bin/python --no-sources \
     -e ".[iceberg]" pytest time-machine ruff mypy coverage types-requests types-PyYAML \
     apache-airflow-providers-apache-spark  # only for the Spark add-on's Dag import check
 ```
 
-- `--no-sources` skips the `tool.uv.sources` workspace entries, which only resolve inside the
-  Airflow monorepo.
-- `--override dev/overrides.txt` installs `apache-polaris==1.8.0`. The provider requires
-  `>=1.9.0`, the first release expected to carry the upstream dependency-range fixes (the unused
-  `boto3` pin dropped in apache/polaris#5926, and `pydantic` widened to `>=2.12.0,<3` in
-  apache/polaris#5947, still open). Remove the override once 1.9.0 is on PyPI.
+`--no-sources` skips the `tool.uv.sources` workspace entries, which only resolve inside the
+Airflow monorepo.
 
 ## Checks
 
@@ -97,8 +93,9 @@ Decisions a reviewer may wonder about, and why the code looks the way it does.
 
 `apache-airflow>=3.1.1` is the oldest version whose constraints the Polaris SDK installs with.
 Airflow 3.0.0 to 3.1.0 pin PyYAML 6.0.2, below the SDK's `PyYAML>=6.0.3`. From 3.1.1 on, the
-constraints pin pydantic 2.12.3 or later, inside the SDK's range once apache/polaris#5947 is
-released.
+constraints pin pydantic 2.12.3 or later, inside the SDK's `pydantic>=2.12.0,<3`. The provider
+requires `apache-polaris>=1.9.0`, the first release with that range and without the unused
+`boto3` pin of earlier releases (apache/polaris#5926, #5947).
 
 ### Scope
 
@@ -158,8 +155,6 @@ concrete update models, and namespace updates and removals go in two requests.
 ### Not verified yet
 
 - The docs were checked with docutils, not a Sphinx build in the Airflow tree.
-- The provider requires `apache-polaris>=1.9.0`, which is not released; everything here runs
-  against 1.8.0 (`dev/overrides.txt`).
 
 ### Later
 
@@ -173,7 +168,6 @@ Not copied into the Airflow tree (Airflow has its own equivalents):
 |---|---|
 | `DEVELOPMENT.md`, `ruff.toml` (copied from Airflow's root config), `mypy.ini`, `pytest.ini`, `.gitignore` | Root config and contributing docs |
 | `dev/generate_provider_info.py` | Breeze / prek `update-providers-dependencies` |
-| `dev/overrides.txt` | Not needed once `apache-polaris` 1.9.0 is released |
 | `dev/shims/tests_common/` | Airflow's `devel-common` (`tests_common`) |
 | `quickstart/` (Polaris quickstart + Airflow with this provider, demo Dags) | None: a local demo |
 | `dev/integration/integration-polaris.yml` | Copy to `scripts/ci/docker-compose/integration-polaris.yml` (Breeze integration) |
@@ -201,5 +195,3 @@ its directory. Recent new providers (Modal, DuckDB, Apache Arrow) did the same:
   `provider.yaml`) and `docs/.latest-doc-only-change.txt`.
 - Run `breeze build-docs apache.polaris --spellcheck-only` and add new words to
   `docs/spelling_wordlist.txt`.
-- `uv lock` cannot resolve until `apache-polaris` 1.9.0 is on PyPI, so keep the pull request a
-  draft until then.

@@ -39,7 +39,7 @@ principal) and `polaris_quickstart_user` (the quickstart's `quickstart_user` pri
 Needs Docker with Compose v2.20 or later, and free ports 8080, 8181, 8182, 5005 (Polaris's debug
 port, from upstream's file), 9000 and 9001 (and 4040 with the Spark add-on). The first run builds the Airflow image and pulls the
 Polaris, RustFS and helper images. Upstream's file uses `apache/polaris:latest`; the overlay
-pins it to 1.8.0, the version this provider is tested with.
+pins it to 1.9.0, the version this provider is tested with.
 
 From this directory:
 
