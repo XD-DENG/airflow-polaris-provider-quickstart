@@ -29,7 +29,7 @@ principal) and `polaris_quickstart_user` (the quickstart's `quickstart_user` pri
 | `docker-compose.yml` | **Verbatim copy** of upstream's `site/content/guides/quickstart/docker-compose.yml` (apache/polaris `main`, last changed in `a324e7776`). Do not edit; re-copy to update. |
 | `docker-compose.airflow.yml` | Overlay: adds the `airflow` service, and makes upstream's `bucket-setup` step tolerate an existing bucket so `up` can be re-run. |
 | `start.sh` | Starts everything: Polaris first, then reads `quickstart_user`'s credentials from the setup log and starts Airflow with them. |
-| `Dockerfile` | `apache/airflow:3.3.2` + this provider (built from the repository) + `apache-polaris` 1.8.0 + `pyiceberg` (for `get_iceberg_catalog()`; the demo Dags don't need it), installed against Airflow's 3.3.2 constraints. |
+| `Dockerfile` | `apache/airflow:3.3.2` + this provider (built from the repository) with its `iceberg` extra (`pyiceberg`, for `get_iceberg_catalog()`; the demo Dags don't need it), installed against Airflow's 3.3.2 constraints. |
 | `dags/` | Demo Dags, mounted into Airflow. |
 | `docker-compose.spark.yml`, `spark/dags/` | The optional [Spark add-on](#optional-spark-add-on): a Spark Connect server and a Dag that runs the table maintenance on it. |
 | `tests/` | Checks that the demo Dags import (run with the provider's unit tests). |
@@ -219,10 +219,6 @@ Three details of the setup, all specific to this local stack:
 
 ## Notes
 
-- **Polaris SDK 1.8.0:** the provider requires `apache-polaris>=1.9.0`, which is not released yet,
-  so the image installs 1.8.0 and the provider with `--no-deps`. 1.8.0's pydantic and boto3 ranges
-  match Airflow 3.3.2's pins, so nothing in the image changes version. Switch to a normal install
-  once 1.9.0 is on PyPI.
 - **`common-compat`:** the provider needs `apache-airflow-providers-common-compat>=1.22.0`;
   Airflow 3.3.2's constraints pin 1.19.0, so the Dockerfile lifts that one pin.
 - **Code changes** to the provider need a rebuild: re-run `./start.sh`, which rebuilds the image

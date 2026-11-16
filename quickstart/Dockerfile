@@ -27,25 +27,19 @@ ARG WITH_SPARK=false
 COPY --chown=airflow:root pyproject.toml README.rst LICENSE NOTICE provider.yaml /opt/provider/
 COPY --chown=airflow:root src /opt/provider/src
 
-# 1. The provider's runtime dependencies, resolved against Airflow's own constraints for this
-#    version so nothing else in the image is up- or downgraded. Two exceptions:
-#    - apache-polaris is pinned to 1.8.0: the provider requires >=1.9.0 (not released yet), and
-#      1.8.0's pydantic/boto3 ranges match this image's pins (pydantic 2.13.5, boto3 1.43.75).
-#    - common-compat is lifted from the constraints' 1.19.0 to the provider's minimum, 1.22.0
-#      (the usual way to upgrade a provider on top of a constrained Airflow install).
-#    With WITH_SPARK=true, Airflow's Spark provider is added at its constrained version.
-# 2. The provider itself, without dependency resolution (its apache-polaris>=1.9.0 requirement
-#    would otherwise reject 1.8.0). Drop --no-deps once 1.9.0 is on PyPI.
+# The provider, with its dependencies, resolved against Airflow's own constraints for this version
+# so nothing else in the image is up- or downgraded. The one exception: common-compat is lifted
+# from the constraints' 1.19.0 to the provider's minimum, 1.22.0 (the usual way to upgrade a
+# provider on top of a constrained Airflow install). The iceberg extra adds pyiceberg, at its
+# constrained version. With WITH_SPARK=true, Airflow's Spark provider is added the same way.
 RUN PYTHON_VERSION="$(python -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')" \
     && curl -sSfL -o /tmp/constraints.txt \
         "https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-${PYTHON_VERSION}.txt" \
     && sed -i '/^apache-airflow-providers-common-compat==/d' /tmp/constraints.txt \
     && pip install --no-cache-dir \
         "apache-airflow==${AIRFLOW_VERSION}" \
-        "apache-airflow-providers-common-compat>=1.22.0" \
-        "apache-polaris==1.8.0" \
-        "pyiceberg" \
+        "/opt/provider[iceberg]" \
         $([ "$WITH_SPARK" = "true" ] && echo apache-airflow-providers-apache-spark) \
         --constraint /tmp/constraints.txt \
-    && pip install --no-cache-dir --no-deps /opt/provider \
+    && pip check \
     && python -c "import airflow.providers.apache.polaris.hooks.polaris, apache_polaris, pyiceberg"
