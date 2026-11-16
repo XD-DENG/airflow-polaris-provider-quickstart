@@ -18,10 +18,10 @@
 Fixtures for integration tests against a real Polaris server.
 
 In the Airflow tree the server is the Breeze integration ``polaris``
-(``breeze --integration polaris``), reachable as ``http://polaris:8181``. Outside it, start
-``dev/integration/docker-compose.yml`` and set ``INTEGRATION_POLARIS=true`` and
-``POLARIS_INTEGRATION_URL=http://localhost:8181``. Credentials are the server's bootstrap
-``root`` / ``s3cr3t`` in realm ``POLARIS``.
+(``breeze --integration polaris``), reachable as ``http://polaris:8181``. Outside Breeze, run
+the ``polaris`` service of ``integration-polaris.yml`` with port 8181 published and set
+``INTEGRATION_POLARIS=true`` and ``POLARIS_INTEGRATION_URL=http://localhost:8181``. Credentials
+are the server's bootstrap ``root`` / ``s3cr3t`` in realm ``POLARIS``.
 """
 
 from __future__ import annotations

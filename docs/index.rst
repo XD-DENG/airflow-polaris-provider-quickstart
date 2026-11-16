@@ -148,11 +148,11 @@ Install them when installing from PyPI. For example:
     pip install apache-airflow-providers-apache-polaris[iceberg]
 
 
-===========  ====================
+===========  =====================
 Extra        Dependencies
-===========  ====================
+===========  =====================
 ``iceberg``  ``pyiceberg>=0.12.0``
-===========  ====================
+===========  =====================
 
 Downloading official packages
 -----------------------------

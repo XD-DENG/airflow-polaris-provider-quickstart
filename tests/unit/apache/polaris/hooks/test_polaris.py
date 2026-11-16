@@ -194,10 +194,10 @@ class TestConnectionConfig:
 
 
 class TestTokens:
-    def test_internal_token_request(self, fake_polaris, polaris_conn):
+    @mock.patch(f"{HOOK_MODULE}.mask_secret", autospec=True)
+    def test_internal_token_request(self, mask, fake_polaris, polaris_conn):
         hook = PolarisHook(polaris_conn(realm="PROD", scope="PRINCIPAL_ROLE:etl"))
-        with mock.patch(f"{HOOK_MODULE}.mask_secret", autospec=True) as mask:
-            assert hook.get_token() == "tok-1"
+        assert hook.get_token() == "tok-1"
         mask.assert_called_once_with("tok-1")
         (request,) = fake_polaris.calls("POST", TOKEN_PATH)
         assert request.headers["authorization"] == _basic("client-id", "s3cr3t")
@@ -279,16 +279,16 @@ class TestTokens:
         ],
         ids=["get_token", "engine_properties", "pyiceberg_properties"],
     )
-    def test_static_token_is_masked(self, polaris_conn, use):
+    @mock.patch(f"{HOOK_MODULE}.mask_secret", autospec=True)
+    def test_static_token_is_masked(self, mask, polaris_conn, use):
         hook = PolarisHook(polaris_conn(login=None, password="static-tok", auth_type="token"))
-        with mock.patch(f"{HOOK_MODULE}.mask_secret", autospec=True) as mask:
-            use(hook)
+        use(hook)
         mask.assert_any_call("static-tok")
 
-    def test_client_secret_connections_mask_only_fetched_tokens(self, fake_polaris, polaris_conn):
+    @mock.patch(f"{HOOK_MODULE}.mask_secret", autospec=True)
+    def test_client_secret_connections_mask_only_fetched_tokens(self, mask, fake_polaris, polaris_conn):
         # The client secret is the connection's Password, which Airflow masks itself.
-        with mock.patch(f"{HOOK_MODULE}.mask_secret", autospec=True) as mask:
-            PolarisHook(polaris_conn()).get_token()
+        PolarisHook(polaris_conn()).get_token()
         mask.assert_called_once_with("tok-1")
 
     @pytest.mark.parametrize(
@@ -508,14 +508,14 @@ class TestCall:
             assert client.configuration.ssl_ca_cert == ca_cert
 
     @pytest.mark.parametrize(("verify", "expected"), [("false", False), ("/etc/ca.pem", "/etc/ca.pem")])
+    @mock.patch(f"{HOOK_MODULE}.requests.post", autospec=True, side_effect=requests.post)
     def test_tls_settings_and_timeout_reach_the_token_request(
-        self, fake_polaris, polaris_conn, verify, expected
+        self, post, fake_polaris, polaris_conn, verify, expected
     ):
         hook = PolarisHook(polaris_conn(verify=verify, timeout=7))
-        with mock.patch(f"{HOOK_MODULE}.requests.post", autospec=True, side_effect=requests.post) as post:
-            # A CA path that does not exist fails the real request; only the arguments matter here.
-            with contextlib.suppress(PolarisAuthenticationError):
-                hook.get_token()
+        # A CA path that does not exist fails the real request; only the arguments matter here.
+        with contextlib.suppress(PolarisAuthenticationError):
+            hook.get_token()
         assert post.call_args.kwargs["verify"] == expected
         assert post.call_args.kwargs["timeout"] == 7.0
 
@@ -840,7 +840,8 @@ class TestManagementHook:
         fake_polaris.route("DELETE", f"{MGMT}/catalogs/c2", (204, None))
         assert hook.delete_catalog("c2") is True
 
-    def test_create_principal_discards_and_masks_secret(self, fake_polaris, polaris_conn):
+    @mock.patch(f"{HOOK_MODULE}.mask_secret", autospec=True)
+    def test_create_principal_discards_and_masks_secret(self, mask, fake_polaris, polaris_conn):
         fake_polaris.route(
             "POST",
             f"{MGMT}/principals",
@@ -852,10 +853,9 @@ class TestManagementHook:
                 },
             ),
         )
-        with mock.patch(f"{HOOK_MODULE}.mask_secret", autospec=True) as mask:
-            principal = PolarisManagementHook(polaris_conn()).create_principal(
-                "etl", credential_rotation_required=True
-            )
+        principal = PolarisManagementHook(polaris_conn()).create_principal(
+            "etl", credential_rotation_required=True
+        )
         assert principal.to_dict() == {"name": "etl", "clientId": "cid"}
         mask.assert_any_call("NEW-SECRET")
         assert fake_polaris.calls("POST", f"{MGMT}/principals")[0].json == {
