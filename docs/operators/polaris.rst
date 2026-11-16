@@ -522,6 +522,6 @@ Reference
 For further information, look at:
 
 * `Apache Polaris documentation <https://polaris.apache.org/>`__
-* `Polaris access control <https://polaris.apache.org/releases/1.8.0/managing-security/access-control/>`__
-* `Polaris policies <https://polaris.apache.org/releases/1.8.0/policy/>`__
-* `Polaris identity providers <https://polaris.apache.org/releases/1.8.0/managing-security/external-idp/>`__
+* `Polaris access control <https://polaris.apache.org/releases/1.9.0/managing-security/access-control/>`__
+* `Polaris policies <https://polaris.apache.org/releases/1.9.0/policy/>`__
+* `Polaris identity providers <https://polaris.apache.org/releases/1.9.0/managing-security/external-idp/>`__

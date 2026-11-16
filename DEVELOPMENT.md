@@ -145,7 +145,7 @@ Each is covered by unit and integration tests. Remove the workaround once the fi
 - **SDK models drop the connection details of federated catalogs** (`remoteCatalogName`,
   authentication parameters).
 - **SDK cannot build `TableUpdate` / `TableRequirement` from dicts** (subtype fields are lost).
-- **Polaris 1.8 answers 409 "Concurrent modification"** to a namespace properties request that
+- **Polaris 1.8 and 1.9 answer 409 "Concurrent modification"** to a namespace properties request that
   both sets and removes keys, after applying only the updates.
 
 So create-table and catalog bodies are sent as given (`_Verbatim*Request`), table responses are
