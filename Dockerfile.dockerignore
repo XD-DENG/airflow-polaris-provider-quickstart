@@ -1,0 +1,3 @@
+# The image copies nothing from the build context (the provider is installed with pip), so send
+# none of it.
+*
