@@ -93,7 +93,7 @@ services:
       - --conf
       - spark.sql.catalog.${CATALOG_NAME:-quickstart_catalog}.warehouse=${CATALOG_NAME:-quickstart_catalog}
       - --conf
-      - spark.redaction.regex=(?i)secret|password|token|access[.]?key|credential
+      - spark.redaction.regex=(?i)secret|password|token|access[.-]?key|credential
       - --conf
       - spark.sql.catalog.${CATALOG_NAME:-quickstart_catalog}.scope=PRINCIPAL_ROLE:ALL
       # Name the auth type and Polaris's token endpoint explicitly: Iceberg would otherwise infer the

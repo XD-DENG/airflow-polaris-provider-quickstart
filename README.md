@@ -31,8 +31,8 @@ cd airflow-polaris-provider-quickstart
 ./start.sh
 ```
 
-The first run takes about 5 minutes: it builds the Airflow image, pulls the other images (Spark
-alone is about 1.3 GB) and downloads the Iceberg jars (about 210 MB, cached afterwards).
+The first run takes a few minutes: it builds the Airflow image, pulls the other images (Spark
+alone is about 1.3 GB) and downloads the Iceberg jars (about 110 MB, cached afterwards).
 When it finishes, open http://localhost:8080 and go to the [demo Dags](#demo-dags).
 
 | Service | URL |
@@ -62,8 +62,8 @@ secret and an empty Airflow history; only the files in RustFS remain.
 
 ## Connections
 
-The Airflow container creates these when it starts. See and test them under
-**Admin → Connections**.
+The Airflow container creates these when it starts. See them under **Admin → Connections**, where
+**Test** checks the two Polaris connections (Airflow's Spark Connect connection has no test).
 
 | Connection | What it is for |
 |---|---|
@@ -151,7 +151,7 @@ docker run --rm --entrypoint bash -v "$PWD:/quickstart" -w /quickstart \
 | File | What it is |
 |---|---|
 | `start.sh` | Starts everything (see [Run it](#run-it)) |
-| `docker-compose.yml` | Verbatim copy of Apache Polaris's quickstart compose file. Do not edit |
+| `docker-compose.yml` | Verbatim copy of Apache Polaris's quickstart compose file (`site/content/guides/quickstart/`, commit `94e51a8632`). Do not edit; re-copy to update |
 | `docker-compose.airflow.yml` | Overlay: adds Spark and Airflow, pins Polaris to 1.9.0, keeps ports local. Its comments explain the setup |
 | `Dockerfile` | Airflow 3.3.2 with the Polaris provider (`PROVIDER_SPEC`) and Airflow's Spark provider |
 | `dags/` | The demo Dags, mounted into Airflow (changes are picked up live) |

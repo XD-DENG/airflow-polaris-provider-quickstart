@@ -6,7 +6,7 @@ ARG AIRFLOW_VERSION
 # to Apache Airflow (https://github.com/apache/airflow/pull/77188), pinned so every build gets the
 # same code. Once it is released, this becomes
 # "apache-airflow-providers-apache-polaris[iceberg]==<version>".
-ARG PROVIDER_SPEC="apache-airflow-providers-apache-polaris[iceberg] @ git+https://github.com/XD-DENG/airflow.git@6d8df6cb349f50ad00c3e3ba319eabf6ff99cb2b#subdirectory=providers/apache/polaris"
+ARG PROVIDER_SPEC="apache-airflow-providers-apache-polaris[iceberg] @ git+https://github.com/XD-DENG/airflow.git@e201ab497fdd7c1d47618bb438aa4c51aa334366#subdirectory=providers/apache/polaris"
 
 # The providers, with their dependencies, resolved against Airflow's own constraints for this
 # version so nothing else in the image is up- or downgraded. The one exception: common-compat is

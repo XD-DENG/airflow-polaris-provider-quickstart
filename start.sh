@@ -23,16 +23,30 @@ compose() {
 echo "Starting Polaris and running its setup..."
 compose up -d --wait polaris-setup
 
-# The block printed by upstream's setup script:
+# Upstream's setup script prints this block each time its container starts:
 #   User credentials:
 #     Client ID:     <id>
 #     Client Secret: <secret>
-# If the setup ran more than once, the last block is the current one.
-credentials="$(compose logs --no-log-prefix polaris-setup | sed -n '/^User credentials:/,/Client Secret:/p')"
-QUICKSTART_USER_CLIENT_ID="$(awk '/Client ID:/ {value = $3} END {print value}' <<< "$credentials")"
-QUICKSTART_USER_CLIENT_SECRET="$(awk '/Client Secret:/ {value = $3} END {print value}' <<< "$credentials")"
+# Only the block from the container's latest start is valid: Polaris keeps its data in memory, so
+# every restart creates quickstart_user again with a new secret. The container reports healthy as
+# soon as a marker file exists, and that file survives `stop`, so after a restart it can report
+# healthy before the new block is printed. So read only the log written since the latest start,
+# and wait for the block to appear there.
+setup_started="$(docker inspect --format '{{.State.StartedAt}}' "$(compose ps -q polaris-setup)")"
+QUICKSTART_USER_CLIENT_ID=""
+QUICKSTART_USER_CLIENT_SECRET=""
+for _ in $(seq 60); do
+  credentials="$(compose logs --no-log-prefix --since "$setup_started" polaris-setup \
+    | sed -n '/^User credentials:/,/Client Secret:/p')"
+  QUICKSTART_USER_CLIENT_ID="$(awk '/Client ID:/ {value = $3} END {print value}' <<< "$credentials")"
+  QUICKSTART_USER_CLIENT_SECRET="$(awk '/Client Secret:/ {value = $3} END {print value}' <<< "$credentials")"
+  if [[ -n "$QUICKSTART_USER_CLIENT_ID" && -n "$QUICKSTART_USER_CLIENT_SECRET" ]]; then
+    break
+  fi
+  sleep 2
+done
 if [[ -z "$QUICKSTART_USER_CLIENT_ID" || -z "$QUICKSTART_USER_CLIENT_SECRET" ]]; then
-  echo "Could not find quickstart_user's credentials in the polaris-setup log." >&2
+  echo "Could not find quickstart_user's credentials in the polaris-setup log within 2 minutes." >&2
   echo "Check it with: docker compose -p polaris-quickstart logs polaris-setup" >&2
   exit 1
 fi
@@ -44,6 +58,6 @@ compose up -d --build --wait
 
 echo
 echo "Airflow:        http://localhost:8080"
-echo "Polaris APIs:   http://localhost:8181"
+echo "Polaris APIs:   http://localhost:8181/api/catalog/v1, http://localhost:8181/api/management/v1"
 echo "RustFS console: http://localhost:9001"
 echo "Spark UI:       http://localhost:4040"
