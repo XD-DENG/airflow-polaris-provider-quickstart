@@ -13,10 +13,9 @@ One command starts:
 - a Spark Connect server with Iceberg;
 - Airflow 3.3.2 with the provider installed, three connections and six demo Dags.
 
-The provider is not on PyPI yet. It is proposed in
-[apache/airflow#77188](https://github.com/apache/airflow/pull/77188), and the image installs it
-from a pinned commit of that pull request (`PROVIDER_SPEC` in the `Dockerfile`). Once it is
-released, the image will install it from PyPI.
+The image installs the provider's 0.1.0 release from
+[PyPI](https://pypi.org/project/apache-airflow-providers-apache-polaris/) (`PROVIDER_SPEC` in the
+`Dockerfile`).
 
 ## Run it
 
@@ -159,8 +158,8 @@ docker run --rm --entrypoint bash -v "$PWD:/quickstart" -w /quickstart \
 
 ## Learn more
 
-- The provider's pull request, [apache/airflow#77188](https://github.com/apache/airflow/pull/77188),
-  with its how-to guide in `providers/apache/polaris/docs/`
+- [The provider's documentation](https://airflow.apache.org/docs/apache-airflow-providers-apache-polaris/stable/index.html):
+  connections, operators and security
 - [Apache Polaris documentation](https://polaris.apache.org/)
 - [Apache Airflow documentation](https://airflow.apache.org/docs/)
 

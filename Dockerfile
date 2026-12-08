@@ -2,11 +2,8 @@
 ARG AIRFLOW_VERSION=3.3.2
 FROM apache/airflow:${AIRFLOW_VERSION}
 ARG AIRFLOW_VERSION
-# Where the provider comes from. It is not on PyPI yet, so this is the commit of its pull request
-# to Apache Airflow (https://github.com/apache/airflow/pull/77188), pinned so every build gets the
-# same code. Once it is released, this becomes
-# "apache-airflow-providers-apache-polaris[iceberg]==<version>".
-ARG PROVIDER_SPEC="apache-airflow-providers-apache-polaris[iceberg] @ git+https://github.com/XD-DENG/airflow.git@e201ab497fdd7c1d47618bb438aa4c51aa334366#subdirectory=providers/apache/polaris"
+# The provider release from PyPI, pinned so every build gets the same code.
+ARG PROVIDER_SPEC="apache-airflow-providers-apache-polaris[iceberg]==0.1.0"
 
 # The providers, with their dependencies, resolved against Airflow's own constraints for this
 # version so nothing else in the image is up- or downgraded. The one exception: common-compat is
