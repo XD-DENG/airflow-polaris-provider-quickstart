@@ -1,0 +1,18 @@
+Unofficial quickstart for the Apache Airflow provider for Apache Polaris
+
+This product includes software developed at
+The Apache Software Foundation (https://www.apache.org/):
+docker-compose.yml is a verbatim copy of
+site/content/guides/quickstart/docker-compose.yml from Apache Polaris
+(https://github.com/apache/polaris, commit 94e51a8632), and
+docker-compose.airflow.yml adapts a few lines of it. Apache Polaris's
+NOTICE begins:
+
+  Apache Polaris
+  Copyright 2026 The Apache Software Foundation
+
+  This product includes software developed at
+  The Apache Software Foundation (http://www.apache.org/).
+
+  The initial code for the Polaris project was donated
+  to the ASF by Snowflake Inc. (https://www.snowflake.com/) copyright 2024.
