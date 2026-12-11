@@ -121,7 +121,7 @@ services:
   airflow:
     build:
       context: .
-    image: airflow-polaris-quickstart:3.3.2
+    image: airflow-polaris-quickstart:3.4.1
     # Before starting Airflow, create the Airflow Connections the demo Dags use, in Airflow's
     # database, so they are listed under Admin -> Connections:
     #   - `polaris_quickstart_root`: the quickstart's root principal, realm and catalog (same

@@ -14,7 +14,7 @@ One command starts:
 - the [Apache Polaris quickstart](https://polaris.apache.org/guides/quickstart/): Polaris and
   RustFS (S3 storage), with a catalog, a principal and roles created for you;
 - an Apache Spark Connect server with Iceberg;
-- Airflow 3.3.2 with the provider installed, three connections and six demo Dags.
+- Airflow 3.4.1 with the provider installed, three connections and six demo Dags.
 
 The image installs the provider's 0.1.0 release from
 [PyPI](https://pypi.org/project/apache-airflow-providers-apache-polaris/) (`PROVIDER_SPEC` in the
@@ -36,6 +36,8 @@ cd airflow-polaris-provider-quickstart
 The first run takes a few minutes: it builds the Airflow image, pulls the other images (Spark
 alone is about 1.3 GB) and downloads the Iceberg jars (about 110 MB, cached afterwards).
 When it finishes, open http://localhost:8080 and go to the [demo Dags](#demo-dags).
+If you ran an earlier version of this quickstart, the browser may still have the old Airflow UI
+cached and show "Importing a module script failed": do a hard reload (⇧⌘R, or ⌥⌘R in Safari).
 
 | Service | URL |
 |---|---|
@@ -164,7 +166,7 @@ then, from the repository root:
 
 ```bash
 docker run --rm --entrypoint bash -v "$PWD:/quickstart" -w /quickstart -e PYTHONDONTWRITEBYTECODE=1 \
-  airflow-polaris-quickstart:3.3.2 \
+  airflow-polaris-quickstart:3.4.1 \
   -c 'pip install -q pytest && python -m pytest -p no:cacheprovider tests'
 ```
 
@@ -175,7 +177,7 @@ docker run --rm --entrypoint bash -v "$PWD:/quickstart" -w /quickstart -e PYTHON
 | `start.sh` | Starts everything (see [Run it](#run-it)) |
 | `docker-compose.yml` | Verbatim copy of [Apache Polaris's quickstart compose file](https://github.com/apache/polaris/blob/94e51a863245474f401a5b24b423e3b8b080a9c5/site/content/guides/quickstart/docker-compose.yml) (commit `94e51a8632`). Do not edit; re-copy to update |
 | `docker-compose.airflow.yml` | Overlay: adds Spark and Airflow, pins Polaris to 1.9.0, keeps ports local. Its comments explain the setup |
-| `Dockerfile` | Airflow 3.3.2 with the Polaris provider (`PROVIDER_SPEC`) and Airflow's Spark provider |
+| `Dockerfile` | Airflow 3.4.1 with the Polaris provider (`PROVIDER_SPEC`) and Airflow's Spark provider |
 | `dags/` | The demo Dags, mounted into Airflow (changes are picked up live) |
 | `tests/` | The Dag import check |
 
