@@ -16,7 +16,7 @@ RUN PYTHON_VERSION="$(python -c 'import sys; print(f"{sys.version_info.major}.{s
     && pip install --no-cache-dir \
         "apache-airflow==${AIRFLOW_VERSION}" \
         "${PROVIDER_SPEC}" \
-        apache-polaris==1.9.1 \
+        apache-polaris==1.10.0 \
         apache-airflow-providers-apache-spark \
         --constraint /tmp/constraints.txt \
     && pip check \
