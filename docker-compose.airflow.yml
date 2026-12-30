@@ -6,7 +6,7 @@ services:
   # Upstream's file uses apache/polaris:latest; pin the version this quickstart is tested with, so
   # the quickstart behaves the same on every machine until it is deliberately updated.
   polaris:
-    image: apache/polaris:1.9.0
+    image: apache/polaris:1.10.0
     # Upstream's file publishes Polaris's ports on every network interface, including the Java
     # debug port 5005, which would let anyone on your network attach a debugger to Polaris and run
     # code in it. Publish only the API and management ports, and only on this machine (!override
